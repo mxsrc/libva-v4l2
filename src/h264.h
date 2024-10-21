@@ -28,6 +28,7 @@
 
 #pragma once
 
+#include <linux/v4l2-controls.h>
 #include <set>
 
 extern "C" {
@@ -67,5 +68,6 @@ public:
 
     uint8_t profile;
     struct h264_dpb dpb;
-    v4l2_stateless_h264_decode_mode mode;
+    const v4l2_stateless_h264_decode_mode mode;
+    const v4l2_stateless_h264_start_code start_code;
 };

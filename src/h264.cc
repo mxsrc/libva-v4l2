@@ -417,6 +417,7 @@ H264Context::H264Context(DriverData* driver_data, V4L2M2MDevice& device, VAProfi
     : Context(driver_data, device, V4L2_PIX_FMT_H264_SLICE, picture_width, picture_height, surface_ids)
     , profile(va_profile_to_profile_idc(profile))
     , mode(static_cast<v4l2_stateless_h264_decode_mode>(device.get_control(V4L2_CID_STATELESS_H264_DECODE_MODE)))
+    , start_code(static_cast<v4l2_stateless_h264_start_code>(device.get_control(V4L2_CID_STATELESS_H264_START_CODE)))
 {
 }
 
@@ -427,7 +428,7 @@ VAStatus H264Context::store_buffer(const Buffer& buffer) const
     const auto source_data = surface.source_buffer->get().mapping()[0];
     switch (buffer.type) {
     case VASliceDataBufferType:
-        if (mode == static_cast<v4l2_stateless_h264_decode_mode>(V4L2_STATELESS_H264_DECODE_MODE_FRAME_BASED)) {
+        if (start_code == static_cast<v4l2_stateless_h264_start_code>(V4L2_STATELESS_H264_START_CODE_ANNEX_B)) {
             surface.source_size_used = std::ranges::copy(std::initializer_list<uint8_t>{0, 0, 1}, source_data.data() + surface.source_size_used).out - source_data.data();
         }
 
