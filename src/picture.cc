@@ -35,6 +35,7 @@
 extern "C" {
 #include <linux/videodev2.h>
 #include <sys/ioctl.h>
+#include <unistd.h>
 
 #include <va/va.h>
 }
