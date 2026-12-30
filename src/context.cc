@@ -113,7 +113,7 @@ Context::Context(DriverData* driver_data, V4L2M2MDevice& dev, fourcc pixelformat
     device.request_buffers(device.output_buf_type, surface_ids.size());
 
     for (unsigned i = 0; i < surface_ids.size(); i++) {
-        driver_data->surfaces.at(i).source_buffer = std::cref(device.buffer(device.output_buf_type, i));
+        driver_data->surfaces.at(surface_ids[i]).source_buffer = std::cref(device.buffer(device.output_buf_type, i));
     }
 
     device.set_streaming(true);
