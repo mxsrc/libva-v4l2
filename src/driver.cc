@@ -85,7 +85,13 @@ extern "C" VAStatus VA_DRIVER_INIT_FUNC(VADriverContextP context)
         devices.clear();
         devices.push_back({ video_path_env.value(), media_path_env });
     }
-    auto driver_data = new DriverData(devices);
+    DriverData* driver_data;
+    try {
+        driver_data = new DriverData(devices);
+    } catch (const std::exception& e) {
+        error_log(context, "Failed to open V4L2 devices: %s\n", e.what());
+        return VA_STATUS_ERROR_OPERATION_FAILED;
+    }
 
     struct VADriverVTable* vtable = context->vtable;
 

@@ -285,7 +285,7 @@ V4L2M2MDevice::V4L2M2MDevice(const std::string& video_path, const std::optional<
     , output_format(get_format(video_fd, output_buf_type))
 {
     if (!(capabilities & required_capabilities)) {
-        std::runtime_error("Missing device capabilities");
+        throw std::runtime_error("Missing device capabilities");
     }
 }
 
