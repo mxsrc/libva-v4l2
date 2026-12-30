@@ -49,6 +49,8 @@ extern "C" {
 
 namespace {
 
+constexpr unsigned SOURCE_SIZE_MIN = 256 * 1024;
+
 uint32_t query_capabilities(int video_fd)
 {
     v4l2_capability capability = {};
@@ -334,8 +336,10 @@ void V4L2M2MDevice::set_format(v4l2_buf_type type, unsigned int pixelformat, uns
     format->fmt.pix_mp.width = width;
     format->fmt.pix_mp.height = height;
 
-    // Automatic size is insufficient for data buffers
-    format->fmt.pix_mp.plane_fmt[0].sizeimage = V4L2_TYPE_IS_OUTPUT(type) ? SOURCE_SIZE_MAX : 0;
+    // Automatic size is insufficient for bitstream buffers. A raw 8-bit 4:2:0 frame bounds a compressed one, the
+    // driver may adjust the size.
+    format->fmt.pix_mp.plane_fmt[0].sizeimage
+        = V4L2_TYPE_IS_OUTPUT(type) ? std::max(SOURCE_SIZE_MIN, width * height * 3 / 2) : 0;
 
     errno_wrapper(ioctl, video_fd, VIDIOC_S_FMT, format);
 }

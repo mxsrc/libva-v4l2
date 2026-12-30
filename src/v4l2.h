@@ -36,8 +36,6 @@ extern "C" {
 #include <linux/videodev2.h>
 }
 
-#define SOURCE_SIZE_MAX (1024 * 1024)
-
 using fourcc = uint32_t;
 
 class V4L2M2MDevice {

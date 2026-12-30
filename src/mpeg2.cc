@@ -107,7 +107,7 @@ int MPEG2Context::set_controls()
 
     sequence.horizontal_size = va_picture->horizontal_size;
     sequence.vertical_size = va_picture->vertical_size;
-    sequence.vbv_buffer_size = SOURCE_SIZE_MAX;
+    sequence.vbv_buffer_size = surface.source_buffer->get().mapping()[0].size();
 
     sequence.profile_and_level_indication = 0;
     sequence.chroma_format = 1; // 4:2:0
