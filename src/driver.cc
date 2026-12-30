@@ -164,26 +164,27 @@ VAStatus terminate(VADriverContextP va_context)
 {
     auto driver_data = static_cast<DriverData*>(va_context->pDriverData);
 
-    /* Cleanup leftover buffers. */
-    for (auto&& [id, config] : driver_data->configs) {
-        destroyConfig(va_context, id);
+    /* Cleanup leftover objects. The destroy functions erase from the maps, so no iterators are held across calls. */
+    while (!driver_data->configs.empty()) {
+        destroyConfig(va_context, driver_data->configs.begin()->first);
     }
 
-    for (auto&& [id, ctx] : driver_data->contexts) {
-        destroyContext(va_context, id);
+    while (!driver_data->contexts.empty()) {
+        destroyContext(va_context, driver_data->contexts.begin()->first);
     }
 
-    for (auto&& [id, surface] : driver_data->surfaces) {
-        VASurfaceID id_ = id;
-        destroySurfaces(va_context, &id_, 1);
+    while (!driver_data->surfaces.empty()) {
+        VASurfaceID id = driver_data->surfaces.begin()->first;
+        destroySurfaces(va_context, &id, 1);
     }
 
-    for (auto&& [id, buffer] : driver_data->buffers) {
-        destroyBuffer(va_context, id);
+    // Images own a buffer, destroy them first.
+    while (!driver_data->images.empty()) {
+        destroyImage(va_context, driver_data->images.begin()->first);
     }
 
-    for (auto&& [id, image] : driver_data->images) {
-        destroyImage(va_context, id);
+    while (!driver_data->buffers.empty()) {
+        destroyBuffer(va_context, driver_data->buffers.begin()->first);
     }
 
     delete driver_data;
