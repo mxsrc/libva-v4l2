@@ -27,6 +27,7 @@
 
 #include "context.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cerrno>
 #include <cstdlib>
@@ -51,6 +52,14 @@ extern "C" {
 #ifdef ENABLE_VP9
 #include "vp9.h"
 #endif
+
+namespace {
+
+// Enough for a full H.264 DPB, the frame being decoded, and a few frames held by the client. Clients may pass no
+// render targets to vaCreateContext, so this is also the default pool size.
+constexpr size_t MIN_CAPTURE_BUFFERS = 16 + 1 + 3;
+
+} // namespace
 
 std::set<VAProfile> Context::supported_profiles(const std::vector<V4L2M2MDevice>& devices)
 {
@@ -107,22 +116,93 @@ Context::Context(DriverData* driver_data, V4L2M2MDevice& dev, fourcc pixelformat
 {
     device.set_format(device.output_buf_type, pixelformat, picture_width, picture_height);
 
-    // Now that the output format is set, we can set the capture format and allocate the surfaces.
-    createSurfacesDeferred(driver_data, *this, surface_ids);
+    // The capture formats offered depend on the output format.
+    const auto format = matching_format(device, VA_RT_FORMAT_YUV420);
+    if (format == formats.end()) {
+        throw std::invalid_argument("No supported capture format");
+    }
+    device.set_format(device.capture_buf_type, format->v4l2.format, picture_width, picture_height);
 
-    device.request_buffers(device.output_buf_type, surface_ids.size());
-
-    for (unsigned i = 0; i < surface_ids.size(); i++) {
-        driver_data->surfaces.at(surface_ids[i]).source_buffer = std::cref(device.buffer(device.output_buf_type, i));
+    const auto& driver_format = device.capture_format.fmt.pix_mp;
+    if (format->v4l2.derive_layout) { // (logical) single plane
+        destination_layout = format->v4l2.derive_layout(driver_format.width, driver_format.height);
+    } else {
+        for (unsigned i = 0; i < driver_format.num_planes; i += 1) {
+            destination_layout.push_back({
+                i,
+                driver_format.plane_fmt[i].sizeimage,
+                driver_format.plane_fmt[i].bytesperline,
+                (i > 0) ? (destination_layout[i - 1].offset + destination_layout[i - 1].size) : 0,
+            });
+        }
     }
 
-    device.set_streaming(true);
+    try {
+        capture_bindings.resize(
+            device.request_buffers(device.capture_buf_type, std::max(surface_ids.size(), MIN_CAPTURE_BUFFERS)),
+            VA_INVALID_SURFACE);
+
+        for (auto surface_id : surface_ids) {
+            bind_surface(surface_id);
+        }
+
+        // Decoding completes within vaEndPicture, so one bitstream buffer suffices.
+        device.request_buffers(device.output_buf_type, 1);
+
+        device.set_streaming(true);
+    } catch (...) {
+        release();
+        throw;
+    }
 }
 
 Context::~Context()
 {
+    release();
+}
+
+void Context::release()
+{
+    for (auto surface_id : capture_bindings) {
+        if (surface_id != VA_INVALID_SURFACE) {
+            auto& surface = driver_data->surfaces.at(surface_id);
+            surface.destination_buffer.reset();
+            surface.logical_destination_layout.clear();
+        }
+    }
+    if (driver_data->surfaces.contains(render_surface_id)) {
+        driver_data->surfaces.at(render_surface_id).source_buffer.reset();
+    }
+
     device.set_streaming(false);
     device.request_buffers(device.capture_buf_type, 0);
+    device.request_buffers(device.output_buf_type, 0);
+}
+
+void Context::bind_surface(VASurfaceID surface_id)
+{
+    if (std::ranges::find(capture_bindings, surface_id) != capture_bindings.end()) {
+        return;
+    }
+
+    auto& surface = driver_data->surfaces.at(surface_id);
+    if (surface.destination_buffer) {
+        throw std::runtime_error("Surface is bound to another context");
+    }
+
+    const auto free = std::ranges::find(capture_bindings, VA_INVALID_SURFACE);
+    if (free == capture_bindings.end()) {
+        throw std::runtime_error("No free CAPTURE buffer");
+    }
+    *free = surface_id;
+
+    surface.destination_buffer = std::cref(device.buffer(device.capture_buf_type, free - capture_bindings.begin()));
+    surface.logical_destination_layout = destination_layout;
+}
+
+void Context::unbind_surface(VASurfaceID surface_id)
+{
+    std::ranges::replace(capture_bindings, surface_id, VA_INVALID_SURFACE);
 }
 
 VAStatus createContext(VADriverContextP va_context, VAConfigID config_id, int picture_width, int picture_height,

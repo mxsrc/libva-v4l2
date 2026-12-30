@@ -51,17 +51,6 @@ extern "C" {
 #include "utils.h"
 #include "v4l2.h"
 
-namespace {
-
-decltype(formats)::const_iterator matching_format(const V4L2M2MDevice& device, uint32_t format)
-{
-    return std::ranges::find_if(formats, [&](auto&& f) {
-        return f.va.rt_format == format && device.format_supported(device.capture_buf_type, f.v4l2.format);
-    });
-}
-
-} // namespace
-
 VAStatus createSurfaces2(VADriverContextP context, unsigned int format, unsigned int width, unsigned int height,
     VASurfaceID* surfaces_ids, unsigned int surfaces_count, VASurfaceAttrib* attributes, unsigned int attributes_count)
 {
@@ -90,42 +79,6 @@ VAStatus createSurfaces2(VADriverContextP context, unsigned int format, unsigned
     return VA_STATUS_SUCCESS;
 }
 
-void createSurfacesDeferred(DriverData* driver_data, const Context& context, std::span<VASurfaceID> surface_ids)
-{
-    if (surface_ids.size() < 1) {
-        throw std::invalid_argument("No surfaces to be created");
-    }
-    const auto& surface = driver_data->surfaces.at(surface_ids[0]);
-
-    auto [format, derive_layout] = matching_format(context.device, surface.format)->v4l2;
-
-    context.device.set_format(context.device.capture_buf_type, format, surface.width, surface.height);
-
-    v4l2_pix_format_mplane* driver_format = &context.device.capture_format.fmt.pix_mp;
-
-    context.device.request_buffers(context.device.capture_buf_type, surface_ids.size());
-
-    for (unsigned i = 0; i < surface_ids.size(); i++) {
-        auto& surface = driver_data->surfaces.at(surface_ids[i]);
-        if (derive_layout) { // (logical) single plane
-            surface.logical_destination_layout = derive_layout(driver_format->width, driver_format->height);
-        } else {
-            for (unsigned j = 0; j < driver_format->num_planes; j += 1) {
-                surface.logical_destination_layout.push_back({
-                    j,
-                    driver_format->plane_fmt[j].sizeimage,
-                    driver_format->plane_fmt[j].bytesperline,
-                    (j > 0) ? (surface.logical_destination_layout[j - 1].offset
-                                  + surface.logical_destination_layout[j - 1].size)
-                            : 0,
-                });
-            }
-        }
-
-        surface.destination_buffer = std::cref(context.device.buffer(context.device.capture_buf_type, i));
-    }
-}
-
 VAStatus createSurfaces(
     VADriverContextP context, int width, int height, int format, int surfaces_count, VASurfaceID* surfaces_ids)
 {
@@ -143,6 +96,10 @@ VAStatus destroySurfaces(VADriverContextP context, VASurfaceID* surfaces_ids, in
         }
         auto& surface = driver_data->surfaces.at(surfaces_ids[i]);
 
+        for (auto&& [id, ctx] : driver_data->contexts) {
+            ctx->unbind_surface(surfaces_ids[i]);
+        }
+
         if (surface.request_fd > 0)
             close(surface.request_fd);
 
@@ -159,22 +116,8 @@ VAStatus syncSurface(VADriverContextP context, VASurfaceID surface_id)
     if (!driver_data->surfaces.contains(surface_id)) {
         return VA_STATUS_ERROR_INVALID_SURFACE;
     }
-    auto& surface = driver_data->surfaces.at(surface_id);
 
-    if (surface.status != VASurfaceRendering) {
-        return VA_STATUS_SUCCESS;
-    }
-
-    try {
-        surface.source_buffer->get().dequeue();
-        surface.destination_buffer->get().dequeue();
-    } catch (std::runtime_error& e) {
-        error_log(context, "Failed to dequeue buffer: %s\n", e.what());
-        return VA_STATUS_ERROR_OPERATION_FAILED;
-    }
-
-    surface.status = VASurfaceDisplaying;
-
+    // vaEndPicture completes decoding synchronously.
     return VA_STATUS_SUCCESS;
 }
 
@@ -286,7 +229,16 @@ VAStatus exportSurfaceHandle(
     }
     const auto& surface = driver_data->surfaces.at(surface_id);
 
-    if (!surface.destination_buffer.has_value()) {
+    // Clients may export surfaces before decoding into them. Binding needs a context to own the buffer.
+    if (!surface.destination_buffer && driver_data->contexts.size() == 1) {
+        try {
+            driver_data->contexts.begin()->second->bind_surface(surface_id);
+        } catch (std::runtime_error& e) {
+            error_log(context, "Failed to bind surface: %s\n", e.what());
+            return VA_STATUS_ERROR_ALLOCATION_FAILED;
+        }
+    }
+    if (!surface.destination_buffer) {
         return VA_STATUS_ERROR_INVALID_SURFACE;
     }
 

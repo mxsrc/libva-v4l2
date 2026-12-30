@@ -55,3 +55,5 @@ struct Format {
 
 extern const std::array<Format, 2> formats;
 const Format& lookup_format(fourcc v4l2_fourcc);
+// First format with the VA RT format that the device can decode to, formats.end() if none.
+std::array<Format, 2>::const_iterator matching_format(const V4L2M2MDevice& device, uint32_t rt_format);

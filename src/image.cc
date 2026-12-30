@@ -145,7 +145,6 @@ VAStatus deriveImage(VADriverContextP context, VASurfaceID surface_id, VAImage* 
 {
     auto driver_data = static_cast<DriverData*>(context->pDriverData);
     VAImageFormat format;
-    VAStatus status;
 
     if (!driver_data->surfaces.contains(surface_id)) {
         return VA_STATUS_ERROR_INVALID_SURFACE;
@@ -157,15 +156,9 @@ VAStatus deriveImage(VADriverContextP context, VASurfaceID surface_id, VAImage* 
         return VA_STATUS_ERROR_OPERATION_FAILED;
     }
 
-    if (surface.status == VASurfaceRendering) {
-        status = syncSurface(context, surface_id);
-        if (status != VA_STATUS_SUCCESS)
-            return status;
-    }
-
     format.fourcc = VA_FOURCC_NV12;
 
-    status = createImage(context, &format, surface.width, surface.height, image);
+    VAStatus status = createImage(context, &format, surface.width, surface.height, image);
     if (status != VA_STATUS_SUCCESS)
         return status;
 

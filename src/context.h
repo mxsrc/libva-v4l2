@@ -28,12 +28,14 @@
 #pragma once
 
 #include <span>
+#include <vector>
 
 extern "C" {
 #include <va/va_backend.h>
 }
 
 #include "buffer.h"
+#include "format.h"
 #include "v4l2.h"
 
 struct DriverData;
@@ -51,11 +53,25 @@ public:
     virtual VAStatus store_buffer(const Buffer& buffer) const = 0;
     virtual int set_controls() = 0;
 
+    // Binds the surface to a free CAPTURE buffer unless it is bound already. Bindings last until the surface or the
+    // context is destroyed, so decoded references stay intact.
+    void bind_surface(VASurfaceID surface_id);
+    void unbind_surface(VASurfaceID surface_id);
+    const V4L2M2MDevice::Buffer& source_buffer() { return device.buffer(device.output_buf_type, 0); }
+
     VASurfaceID render_surface_id;
     int picture_width;
     int picture_height;
     DriverData* driver_data;
     V4L2M2MDevice& device;
+
+private:
+    // Unbinds all surfaces and frees the device's buffers.
+    void release();
+
+    // Indexed by CAPTURE buffer, VA_INVALID_SURFACE if free.
+    std::vector<VASurfaceID> capture_bindings;
+    BufferLayout destination_layout;
 };
 
 VAStatus createContext(VADriverContextP va_context, VAConfigID config_id, int picture_width, int picture_height,

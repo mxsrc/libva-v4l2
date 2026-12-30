@@ -63,3 +63,10 @@ const Format& lookup_format(fourcc v4l2_fourcc)
     }
     return *it;
 }
+
+std::array<Format, 2>::const_iterator matching_format(const V4L2M2MDevice& device, uint32_t rt_format)
+{
+    return std::ranges::find_if(formats, [&](auto&& f) {
+        return f.va.rt_format == rt_format && device.format_supported(device.capture_buf_type, f.v4l2.format);
+    });
+}
