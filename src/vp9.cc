@@ -46,21 +46,14 @@ namespace {
  * The structured data libVA passed doesn't contain all information we need, so we parse the headers ourselves (i.e.
  * have gstreamer do it).
  */
-int parse_frame_header(std::span<uint8_t> data, GstVp9FrameHeader* header)
+int parse_frame_header(GstVp9StatefulParser* parser, std::span<const uint8_t> data, GstVp9FrameHeader* header)
 {
-    std::unique_ptr<GstVp9StatefulParser, decltype(&gst_vp9_stateful_parser_free)> parser(
-        gst_vp9_stateful_parser_new(), &gst_vp9_stateful_parser_free);
-
-    if (!parser) {
-        return -1;
-    }
-
-    if (gst_vp9_stateful_parser_parse_uncompressed_frame_header(parser.get(), header, data.data(), data.size())
+    if (gst_vp9_stateful_parser_parse_uncompressed_frame_header(parser, header, data.data(), data.size())
         != GST_VP9_PARSER_OK) {
         return -1;
     }
-    if (gst_vp9_stateful_parser_parse_compressed_frame_header(
-            parser.get(), header, data.data() + header->frame_header_length_in_bytes, data.size())
+    const auto compressed = data.subspan(header->frame_header_length_in_bytes);
+    if (gst_vp9_stateful_parser_parse_compressed_frame_header(parser, header, compressed.data(), compressed.size())
         != GST_VP9_PARSER_OK) {
         return -1;
     }
@@ -202,7 +195,8 @@ int VP9Context::set_controls()
 
     GstVp9FrameHeader header = {};
 
-    if (parse_frame_header(surface.source_buffer->get().mapping()[0], &header)) {
+    if (parse_frame_header(
+            parser.get(), surface.source_buffer->get().mapping()[0].first(surface.source_size_used), &header)) {
         return VA_STATUS_ERROR_OPERATION_FAILED;
     }
 

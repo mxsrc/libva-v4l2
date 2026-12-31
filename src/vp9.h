@@ -24,7 +24,10 @@
 
 #pragma once
 
+#include <memory>
 #include <set>
+
+#include <gst/codecs/gstvp9statefulparser.h>
 
 extern "C" {
 #include "linux/videodev2.h"
@@ -48,4 +51,10 @@ public:
         : Context(driver_data, device, V4L2_PIX_FMT_VP9_FRAME, picture_width, picture_height, surface_ids) {};
     VAStatus store_buffer(const Buffer& buffer) const override;
     int set_controls() override;
+
+private:
+    // Headers depend on earlier frames (loop filter deltas, segmentation, reference sizes), so one parser per stream.
+    std::unique_ptr<GstVp9StatefulParser, decltype(&gst_vp9_stateful_parser_free)> parser {
+        gst_vp9_stateful_parser_new(), &gst_vp9_stateful_parser_free
+    };
 };
