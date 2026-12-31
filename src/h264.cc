@@ -516,23 +516,24 @@ int H264Context::set_controls()
         },
     };
 
+    // Slice-level controls. Frame-based decoders parse slice headers, including prediction weights, themselves and do
+    // not expose these controls, so sending them fails the whole request (rkvdec).
+    v4l2_ctrl_h264_pred_weights weights = { };
     if (mode == static_cast<v4l2_stateless_h264_decode_mode>(V4L2_STATELESS_H264_DECODE_MODE_SLICE_BASED)) {
         controls.push_back({
             .id = V4L2_CID_STATELESS_H264_SLICE_PARAMS,
             .size = sizeof(slice),
             .ptr = &slice,
         });
-    }
 
-    if (V4L2_H264_CTRL_PRED_WEIGHTS_REQUIRED(&pps, &slice)) {
-        v4l2_ctrl_h264_pred_weights weights = {};
-        h264_va_slice_to_predicted_weights(surface.params.h264.slice, &slice, &weights);
-
-        controls.push_back({
-            .id = V4L2_CID_STATELESS_H264_PRED_WEIGHTS,
-            .size = sizeof(weights),
-            .ptr = &weights,
-        });
+        if (V4L2_H264_CTRL_PRED_WEIGHTS_REQUIRED(&pps, &slice)) {
+            h264_va_slice_to_predicted_weights(surface.params.h264.slice, &slice, &weights);
+            controls.push_back({
+                .id = V4L2_CID_STATELESS_H264_PRED_WEIGHTS,
+                .size = sizeof(weights),
+                .ptr = &weights,
+            });
+        }
     }
 
     try {
