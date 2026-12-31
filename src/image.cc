@@ -55,18 +55,26 @@ VAStatus copy_surface_to_image(DriverData* driver_data, const Surface& surface, 
     auto& buffer = driver_data->buffers.at(image->buf);
 
     assert(image->num_planes == surface.logical_destination_layout.size());
+    const auto& mapping = surface.destination_buffer->get().mapping();
     for (i = 0; i < surface.logical_destination_layout.size(); i++) {
-        const auto& mapping = surface.destination_buffer->get().mapping();
-
-        const auto source = mapping[surface.logical_destination_layout[i].physical_plane_index].data()
-            + surface.logical_destination_layout[i].offset;
+        const auto& plane = surface.logical_destination_layout[i];
+        const auto source = mapping[plane.physical_plane_index].data() + plane.offset;
         const auto dest = buffer.data.get() + image->offsets[i];
 
         // Image planes may be smaller than buffer due to decoding blocks
         const auto size
             = ((i < (surface.logical_destination_layout.size() - 1)) ? image->offsets[i + 1] : image->data_size)
             - image->offsets[i];
-        std::copy_n(source, size, dest);
+        if (plane.pitch == image->pitches[i]) {
+            std::copy_n(source, size, dest);
+            continue;
+        }
+
+        // Drivers may pad rows, e.g. rkvdec aligns the width to 64
+        const auto row_size = std::min(plane.pitch, image->pitches[i]);
+        for (unsigned row = 0; row < size / image->pitches[i]; row += 1) {
+            std::copy_n(source + row * plane.pitch, row_size, dest + row * image->pitches[i]);
+        }
     }
 
     return VA_STATUS_SUCCESS;
