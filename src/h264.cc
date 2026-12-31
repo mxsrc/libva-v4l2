@@ -89,168 +89,62 @@ uint8_t va_profile_to_profile_idc(VAProfile profile)
     }
 }
 
-bool is_picture_null(VAPictureH264* pic)
+// Clients pass every reference frame with each picture, so the DPB needs no state across pictures.
+void dpb_update(H264Context& context, const VAPictureParameterBufferH264* parameters)
 {
-    return pic->picture_id == VA_INVALID_SURFACE;
-}
-
-h264_dpb_entry* dpb_find_invalid_entry(H264Context& context)
-{
-    unsigned int i;
-
-    for (i = 0; i < H264_DPB_SIZE; i++) {
-        h264_dpb_entry* entry = &context.dpb.entries[i];
-
-        if (!entry->valid && !entry->reserved)
-            return entry;
-    }
-
-    return NULL;
-}
-
-h264_dpb_entry* dpb_find_oldest_unused_entry(H264Context& context)
-{
-    unsigned int min_age = UINT_MAX;
-    unsigned int i;
-    h264_dpb_entry* match = NULL;
-
-    for (i = 0; i < H264_DPB_SIZE; i++) {
-        h264_dpb_entry* entry = &context.dpb.entries[i];
-
-        if (!entry->used && (entry->age < min_age)) {
-            min_age = entry->age;
-            match = entry;
-        }
-    }
-
-    return match;
-}
-
-h264_dpb_entry* dpb_find_entry(H264Context& context)
-{
-    h264_dpb_entry* entry;
-
-    entry = dpb_find_invalid_entry(context);
-    if (!entry)
-        entry = dpb_find_oldest_unused_entry(context);
-
-    return entry;
-}
-
-h264_dpb_entry* dpb_lookup(H264Context& context, VAPictureH264* pic, v4l2_h264_reference* ref)
-{
-    unsigned int i;
-
-    for (i = 0; i < H264_DPB_SIZE; i++) {
-        h264_dpb_entry* entry = &context.dpb.entries[i];
-
-        if (!entry->valid)
+    context.dpb.count = 0;
+    for (const auto& pic : parameters->ReferenceFrames) {
+        if (pic.picture_id == VA_INVALID_SURFACE || (pic.flags & VA_PICTURE_H264_INVALID)) {
             continue;
-
-        if (entry->pic.picture_id == pic->picture_id) {
-            if (ref) {
-                ref->index = i;
-                if (pic->flags & VA_BOTTOM_FIELD) {
-                    ref->fields |= V4L2_H264_BOTTOM_FIELD_REF;
-                }
-                if (pic->flags & VA_TOP_FIELD) {
-                    ref->fields |= V4L2_H264_TOP_FIELD_REF;
-                }
-            }
-
-            return entry;
         }
+        context.dpb.entries[context.dpb.count++] = pic;
     }
-
-    return NULL;
 }
 
-void dpb_clear_entry(h264_dpb_entry* entry, bool reserved)
+bool dpb_lookup(const H264Context& context, const VAPictureH264* pic, v4l2_h264_reference* ref)
 {
-    memset(entry, 0, sizeof(*entry));
-
-    if (reserved)
-        entry->reserved = true;
-}
-
-void dpb_insert(H264Context& context, VAPictureH264* pic, h264_dpb_entry* entry)
-{
-    if (is_picture_null(pic))
-        return;
-
-    if (dpb_lookup(context, pic, NULL))
-        return;
-
-    if (!entry)
-        entry = dpb_find_entry(context);
-
-    memcpy(&entry->pic, pic, sizeof(entry->pic));
-    entry->age = context.dpb.age;
-    entry->valid = true;
-    entry->reserved = false;
-
-    if (!(pic->flags & VA_PICTURE_H264_INVALID))
-        entry->used = true;
-}
-
-void dpb_update(H264Context& context, VAPictureParameterBufferH264* parameters)
-{
-    unsigned int i;
-    context.dpb.age++;
-
-    for (i = 0; i < H264_DPB_SIZE; i++) {
-        h264_dpb_entry* entry = &context.dpb.entries[i];
-
-        entry->used = false;
-    }
-
-    for (i = 0; i < parameters->num_ref_frames; i++) {
-        VAPictureH264* pic = &parameters->ReferenceFrames[i];
-        h264_dpb_entry* entry;
-
-        if (is_picture_null(pic))
+    for (unsigned i = 0; i < context.dpb.count; i++) {
+        if (context.dpb.entries[i].picture_id != pic->picture_id) {
             continue;
-
-        entry = dpb_lookup(context, pic, NULL);
-        if (entry) {
-            entry->age = context.dpb.age;
-            entry->used = true;
-        } else {
-            dpb_insert(context, pic, NULL);
         }
+
+        ref->index = i;
+        if (pic->flags & VA_PICTURE_H264_BOTTOM_FIELD) {
+            ref->fields |= V4L2_H264_BOTTOM_FIELD_REF;
+        }
+        if (pic->flags & VA_PICTURE_H264_TOP_FIELD) {
+            ref->fields |= V4L2_H264_TOP_FIELD_REF;
+        }
+        return true;
     }
+
+    return false;
 }
 
-void h264_fill_dpb(DriverData* data, H264Context& context, v4l2_ctrl_h264_decode_params* decode)
+void h264_fill_dpb(DriverData* data, const H264Context& context, v4l2_ctrl_h264_decode_params* decode)
 {
-    int i;
-
-    for (i = 0; i < H264_DPB_SIZE; i++) {
+    for (unsigned i = 0; i < context.dpb.count; i++) {
+        const auto& pic = context.dpb.entries[i];
         v4l2_h264_dpb_entry* dpb = &decode->dpb[i];
-        h264_dpb_entry* entry = &context.dpb.entries[i];
 
-        const auto& surface = data->surfaces.find(entry->pic.picture_id);
-
-        uint64_t timestamp;
-
-        if (!entry->valid)
-            continue;
-
+        const auto surface = data->surfaces.find(pic.picture_id);
         if (surface != data->surfaces.end()) {
-            timestamp = v4l2_timeval_to_ns(&surface->second.timestamp);
-            dpb->reference_ts = timestamp;
+            dpb->reference_ts = v4l2_timeval_to_ns(&surface->second.timestamp);
         }
 
-        dpb->frame_num = entry->pic.frame_idx;
-        dpb->top_field_order_cnt = entry->pic.TopFieldOrderCnt;
-        dpb->bottom_field_order_cnt = entry->pic.BottomFieldOrderCnt;
+        dpb->frame_num = pic.frame_idx;
+        dpb->top_field_order_cnt = pic.TopFieldOrderCnt;
+        dpb->bottom_field_order_cnt = pic.BottomFieldOrderCnt;
 
-        dpb->flags = V4L2_H264_DPB_ENTRY_FLAG_VALID;
+        // VA marks a single referenced field, a frame or complementary field pair carries neither flag.
+        dpb->fields = ((pic.flags & VA_PICTURE_H264_TOP_FIELD) ? V4L2_H264_TOP_FIELD_REF : 0)
+            | ((pic.flags & VA_PICTURE_H264_BOTTOM_FIELD) ? V4L2_H264_BOTTOM_FIELD_REF : 0);
+        if (!dpb->fields) {
+            dpb->fields = V4L2_H264_FRAME_REF;
+        }
 
-        if (entry->used)
-            dpb->flags |= V4L2_H264_DPB_ENTRY_FLAG_ACTIVE;
-
-        if (entry->pic.flags & VA_PICTURE_H264_LONG_TERM_REFERENCE)
+        dpb->flags = V4L2_H264_DPB_ENTRY_FLAG_VALID | V4L2_H264_DPB_ENTRY_FLAG_ACTIVE;
+        if (pic.flags & VA_PICTURE_H264_LONG_TERM_REFERENCE)
             dpb->flags |= V4L2_H264_DPB_ENTRY_FLAG_LONG_TERM;
     }
 }
@@ -362,15 +256,10 @@ void h264_va_slice_to_v4l2(DriverData* driver_data, H264Context& context, VASlic
         slice->num_ref_idx_l0_active_minus1 = VASlice->num_ref_idx_l0_active_minus1;
 
         for (int i = 0; i < VASlice->num_ref_idx_l0_active_minus1 + 1; i++) {
-            VAPictureH264* pic = &VASlice->RefPicList0[i];
-            h264_dpb_entry* entry;
             v4l2_h264_reference ref = {};
-
-            entry = dpb_lookup(context, pic, &ref);
-            if (!entry)
-                continue;
-
-            slice->ref_pic_list0[i] = ref;
+            if (dpb_lookup(context, &VASlice->RefPicList0[i], &ref)) {
+                slice->ref_pic_list0[i] = ref;
+            }
         }
     }
 
@@ -378,15 +267,10 @@ void h264_va_slice_to_v4l2(DriverData* driver_data, H264Context& context, VASlic
         slice->num_ref_idx_l1_active_minus1 = VASlice->num_ref_idx_l1_active_minus1;
 
         for (int i = 0; i < VASlice->num_ref_idx_l1_active_minus1 + 1; i++) {
-            VAPictureH264* pic = &VASlice->RefPicList1[i];
-            h264_dpb_entry* entry;
             v4l2_h264_reference ref = {};
-
-            entry = dpb_lookup(context, pic, &ref);
-            if (!entry)
-                continue;
-
-            slice->ref_pic_list1[i] = ref;
+            if (dpb_lookup(context, &VASlice->RefPicList1[i], &ref)) {
+                slice->ref_pic_list1[i] = ref;
+            }
         }
     }
 
@@ -467,13 +351,6 @@ int H264Context::set_controls()
     v4l2_ctrl_h264_slice_params slice = {};
     v4l2_ctrl_h264_pps pps = {};
     v4l2_ctrl_h264_sps sps = {};
-    h264_dpb_entry* output;
-
-    output = dpb_lookup(*this, &surface.params.h264.picture->CurrPic, NULL);
-    if (!output)
-        output = dpb_find_entry(*this);
-
-    dpb_clear_entry(output, true);
 
     dpb_update(*this, surface.params.h264.picture);
 
@@ -541,8 +418,6 @@ int H264Context::set_controls()
     } catch (std::runtime_error& e) {
         return VA_STATUS_ERROR_OPERATION_FAILED;
     }
-
-    dpb_insert(*this, &surface.params.h264.picture->CurrPic, output);
 
     return VA_STATUS_SUCCESS;
 }

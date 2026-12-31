@@ -44,17 +44,10 @@ class V4L2M2MDevice;
 
 #define H264_DPB_SIZE 16
 
-struct h264_dpb_entry {
-    VAPictureH264 pic;
-    unsigned int age;
-    bool used;
-    bool valid;
-    bool reserved;
-};
-
+// Reference frames of the picture being decoded, rebuilt from VAPictureParameterBufferH264::ReferenceFrames.
 struct h264_dpb {
-    h264_dpb_entry entries[H264_DPB_SIZE];
-    unsigned int age;
+    VAPictureH264 entries[H264_DPB_SIZE];
+    unsigned int count;
 };
 
 class H264Context : public Context {
