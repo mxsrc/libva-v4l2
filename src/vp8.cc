@@ -24,6 +24,7 @@
 
 #include "vp8.h"
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 
@@ -124,6 +125,13 @@ v4l2_vp8_entropy_coder_state coder_state(VABoolCoderContextVPX* bool_coder_conte
     return result;
 }
 
+// Size of the first partition, including the frame header that precedes the macroblock data. Clients set
+// partition_size[0] to the remainder after macroblock_offset bits.
+uint32_t first_part_size(const VASliceParameterBufferVP8* slice)
+{
+    return slice->partition_size[0] + (slice->macroblock_offset + 7) / 8;
+}
+
 v4l2_ctrl_vp8_frame va_to_v4l2_frame(DriverData* data, VAPictureParameterBufferVP8* picture,
     VASliceParameterBufferVP8* slice, VAIQMatrixBufferVP8* iqmatrix, VAProbabilityDataBufferVP8* probabilities)
 {
@@ -150,8 +158,7 @@ v4l2_ctrl_vp8_frame va_to_v4l2_frame(DriverData* data, VAPictureParameterBufferV
         .prob_last = picture->prob_last,
         .prob_gf = picture->prob_gf,
         .num_dct_parts = static_cast<uint8_t>(slice->num_of_partitions - 1),
-        .first_part_size
-        = slice->slice_data_size - slice->partition_size[1], // FIXME: Needs to be sum of all partitions
+        .first_part_size = first_part_size(slice),
         .first_part_header_bits = slice->macroblock_offset,
         .last_frame_ts = (last_ref != data->surfaces.end()) ? v4l2_timeval_to_ns(&last_ref->second.timestamp) : 0,
         .golden_frame_ts = (golden_ref != data->surfaces.end()) ? v4l2_timeval_to_ns(&golden_ref->second.timestamp) : 0,
@@ -176,14 +183,13 @@ v4l2_ctrl_vp8_frame va_to_v4l2_frame(DriverData* data, VAPictureParameterBufferV
  */
 size_t prefix_data(uint8_t* data, const VAPictureParameterBufferVP8* picture, const VASliceParameterBufferVP8* slice)
 {
-    const uint32_t first_part_size
-        = slice->slice_data_size - slice->partition_size[1]; // FIXME: Needs to be sum of all partitions
+    const uint32_t size = first_part_size(slice);
 
     data[0] = (picture->pic_fields.bits.key_frame & 0x01) | ((picture->pic_fields.bits.version & 0x07) << 1)
         | ((true & 0x01) << 4) | // not provided by libva, assume all frames are shown
-        (((first_part_size >> 0) & 0x07) << 5);
-    data[1] = first_part_size >> 3;
-    data[2] = first_part_size >> 11;
+        (((size >> 0) & 0x07) << 5);
+    data[1] = size >> 3;
+    data[2] = size >> 11;
 
     if (picture->pic_fields.bits.key_frame == VP8_INTERFRAME) {
         return 3;
@@ -208,22 +214,31 @@ VAStatus VP8Context::store_buffer(const Buffer& buffer) const
 
     const auto source_data = surface.source_buffer->get().mapping()[0];
     switch (buffer.type) {
-    case VASliceDataBufferType:
+    case VASliceDataBufferType: {
         /*
          * Since there is no guarantee that the allocation
          * order is the same as the submission order (via
          * RenderPicture), we can't use a V4L2 buffer directly
          * and have to copy from a regular buffer.
          */
-        surface.source_size_used += prefix_data(
-            source_data.data() + surface.source_size_used, surface.params.vp8.picture, surface.params.vp8.slice);
+        const auto slice = surface.params.vp8.slice;
+        surface.source_size_used
+            += prefix_data(source_data.data() + surface.source_size_used, surface.params.vp8.picture, slice);
 
-        if (surface.source_size_used + buffer.size * buffer.count > source_data.size()) {
+        // FFmpeg strips the uncompressed data chunk, GStreamer skips it via slice_data_offset and counts it in
+        // slice_data_size.
+        const size_t total = buffer.size * buffer.count;
+        if (slice->slice_data_offset > total) {
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        }
+        const size_t size = std::min<size_t>(slice->slice_data_size, total - slice->slice_data_offset);
+        if (surface.source_size_used + size > source_data.size()) {
             return VA_STATUS_ERROR_NOT_ENOUGH_BUFFER;
         }
-        memcpy(source_data.data() + surface.source_size_used, buffer.data.get(), buffer.size * buffer.count);
-        surface.source_size_used += buffer.size * buffer.count;
+        memcpy(source_data.data() + surface.source_size_used, buffer.data.get() + slice->slice_data_offset, size);
+        surface.source_size_used += size;
         break;
+    }
 
     case VAPictureParameterBufferType:
         surface.params.vp8.picture = reinterpret_cast<VAPictureParameterBufferVP8*>(buffer.data.get());
