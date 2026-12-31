@@ -1,0 +1,3 @@
+# Vendored from GStreamer, keep upstream formatting.
+DisableFormat: true
+SortIncludes: Never
