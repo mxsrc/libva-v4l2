@@ -64,10 +64,19 @@ cpp_args = [
 	'-std=c++20',
 ]
 
-if libgstcodecparsers_dep.found() and libgstcodecs_dep.found()
+link_with = []
+if libgstcodecparsers_dep.found() and libgstbase_dep.found()
 	sources += 'vp9.cc'
 	headers += 'vp9.h'
-	cpp_args += '-DENABLE_VP9'
+	# Empty GST_CODECS_API keeps the vendored symbols local, GStreamer clients may load libgstcodecs as well.
+	cpp_args += ['-DENABLE_VP9', '-DGST_CODECS_API=']
+	link_with += static_library('gstvp9statefulparser',
+		'gst/codecs/gstvp9statefulparser.c',
+		c_args: ['-DGST_USE_UNSTABLE_API', '-DGST_CODECS_API=', '-fvisibility=hidden'],
+		include_directories: include_directories('.'),
+		dependencies: [libgstcodecparsers_dep, libgstbase_dep],
+		pic: true,
+	)
 endif
 
 v4l2_drv_video = shared_module('v4l2_drv_video',
@@ -76,11 +85,13 @@ v4l2_drv_video = shared_module('v4l2_drv_video',
 	install_dir: join_paths(get_option('libdir'), 'dri'),
 	cpp_args: cpp_args,
 	sources: [ sources, headers ],
+	include_directories: include_directories('.'),
+	link_with: link_with,
 	dependencies: [
 		libva_dep,
 		libdrm_dep,
 		libgstcodecparsers_dep,
-		libgstcodecs_dep,
+		libgstbase_dep,
 		libudev_dep,
 		kernel_dep,
 	])

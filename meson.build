@@ -21,7 +21,7 @@
 # TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 # SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-project('libva-v4l2', 'cpp',
+project('libva-v4l2', 'cpp', 'c',
 	version: run_command(['git', 'rev-parse', '--short', 'HEAD'], check: true).stdout().strip(),
 	meson_version: '>= 0.56.0')
 
@@ -29,12 +29,9 @@ cc = meson.get_compiler('cpp')
 
 libva_dep = dependency('libva', version : '>= 1.1.0')
 libdrm_dep = dependency('libdrm', version : '>= 2.4.52')
-libgstcodecparsers_dep = dependency('gstreamer-codecparsers-1.0', version : '>= 1.12', required: false)
-libgstcodecs_dep = cc.find_library('gstcodecs-1.0',  # Present but not advertised via pkgconfig.
-	has_headers: ['gst/codecs/gstvp9statefulparser.h'],
-	header_dependencies: libgstcodecparsers_dep,
-	required: false,
-)
+# VP9 header parsing. The stateful parser is vendored in src/gst/codecs, GStreamer does not install its headers.
+libgstcodecparsers_dep = dependency('gstreamer-codecparsers-1.0', version : '>= 1.20', required: false)
+libgstbase_dep = dependency('gstreamer-base-1.0', version : '>= 1.20', required: false)
 libudev_dep = dependency('libudev', version : '>= 247')
 kernel_dep = declare_dependency(include_directories : get_option('kernel_headers'))
 
