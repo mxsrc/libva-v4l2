@@ -156,6 +156,16 @@ void h264_va_picture_to_v4l2(DriverData* driver_data, H264Context& context, VAPi
 
     decode->top_field_order_cnt = VAPicture->CurrPic.TopFieldOrderCnt;
     decode->bottom_field_order_cnt = VAPicture->CurrPic.BottomFieldOrderCnt;
+    // The kernel's reference list builder needs frame_num to resolve frame_num wrap-around of the references.
+    decode->frame_num = VAPicture->frame_num;
+    // VA only tells whether the picture is a reference, not its nal_ref_idc.
+    decode->nal_ref_idc = VAPicture->pic_fields.bits.reference_pic_flag ? 1 : 0;
+    if (VAPicture->pic_fields.bits.field_pic_flag) {
+        decode->flags |= V4L2_H264_DECODE_PARAM_FLAG_FIELD_PIC;
+        if (VAPicture->CurrPic.flags & VA_PICTURE_H264_BOTTOM_FIELD) {
+            decode->flags |= V4L2_H264_DECODE_PARAM_FLAG_BOTTOM_FIELD;
+        }
+    }
 
     pps->weighted_bipred_idc = VAPicture->pic_fields.bits.weighted_bipred_idc;
     pps->pic_init_qs_minus26 = VAPicture->pic_init_qs_minus26;
