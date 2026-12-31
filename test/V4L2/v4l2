@@ -15,8 +15,11 @@ mapping = {
 
 CODEC_FORMAT = "\t[{index:d}]: '{fourcc}' ({description})"
 
-# Only stepwise for now, will fail at discrete/continuous size specifications
-SIZE_FORMAT = "\t\tSize: Stepwise {lower.width:d}x{lower.height:d} - {upper.width:d}x{upper.height:d} with step {step.width:d}/{step.height:d}"
+# Discrete size specifications are not supported
+SIZE_FORMATS = [
+    "\t\tSize: Stepwise {lower.width:d}x{lower.height:d} - {upper.width:d}x{upper.height:d} with step {step.width:d}/{step.height:d}",
+    "\t\tSize: Continuous {lower.width:d}x{lower.height:d} - {upper.width:d}x{upper.height:d}",
+]
 
 
 def codec_maxsize(description):
@@ -27,7 +30,7 @@ def codec_maxsize(description):
     if len(description) == 1:  # Make assumptions when no framesizes are enumerated
         return codec_spec.named['fourcc'], (1920, 1080)
 
-    size_spec = parse.parse(SIZE_FORMAT, description[1])
+    size_spec = next(filter(None, (parse.parse(f, description[1]) for f in SIZE_FORMATS)), None)
 
     if len(description) != 2 or codec_spec is None or size_spec is None:
         raise ValueError('Invalid input')
