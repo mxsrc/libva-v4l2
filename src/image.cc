@@ -214,7 +214,13 @@ VAStatus getImage(VADriverContextP context, VASurfaceID surface_id, int x, int y
     if (x != 0 || y != 0 || width != image.width || height != image.height)
         return VA_STATUS_ERROR_UNIMPLEMENTED;
 
-    return copy_surface_to_image(driver_data, driver_data->surfaces.at(surface_id), &image);
+    // Never decoded into, e.g. after a failed vaBeginPicture.
+    const auto& surface = driver_data->surfaces.at(surface_id);
+    if (!surface.destination_buffer) {
+        return VA_STATUS_ERROR_INVALID_SURFACE;
+    }
+
+    return copy_surface_to_image(driver_data, surface, &image);
 }
 
 VAStatus putImage(VADriverContextP context, VASurfaceID surface_id, VAImageID image, int src_x, int src_y,

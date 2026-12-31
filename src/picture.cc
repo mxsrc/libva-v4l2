@@ -152,6 +152,11 @@ VAStatus endPicture(VADriverContextP va_context, VAContextID context_id)
         return VA_STATUS_ERROR_INVALID_CONTEXT;
     }
     auto& context = *driver_data->contexts.at(context_id);
+
+    // vaBeginPicture may have failed, then there is no picture to end.
+    if (!driver_data->surfaces.contains(context.render_surface_id)) {
+        return VA_STATUS_ERROR_INVALID_SURFACE;
+    }
     auto& surface = driver_data->surfaces.at(context.render_surface_id);
 
     gettimeofday(&surface.timestamp, NULL);
