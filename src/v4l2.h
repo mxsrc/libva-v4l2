@@ -43,7 +43,8 @@ public:
     class Buffer {
     public:
         void queue(int request_fd = -1, timeval* timestamp = nullptr, unsigned size = 0) const;
-        void dequeue() const;
+        // Returns false if the driver flagged the buffer as erroneous. It is dequeued either way.
+        bool dequeue() const;
         std::vector<int> export_(unsigned flags) const;
         std::vector<std::span<uint8_t>> mapping() const { return mapping_; }
         V4L2M2MDevice& owner() const { return owner_; }

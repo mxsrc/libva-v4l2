@@ -241,7 +241,7 @@ void V4L2M2MDevice::Buffer::queue(int request_fd, timeval* timestamp, unsigned s
     errno_wrapper(ioctl, owner_.video_fd, VIDIOC_QBUF, &buffer);
 }
 
-void V4L2M2MDevice::Buffer::dequeue() const
+bool V4L2M2MDevice::Buffer::dequeue() const
 {
     struct v4l2_plane planes[VIDEO_MAX_PLANES] = {};
     struct v4l2_buffer buffer = {
@@ -253,9 +253,7 @@ void V4L2M2MDevice::Buffer::dequeue() const
     };
 
     errno_wrapper(ioctl, owner_.video_fd, VIDIOC_DQBUF, &buffer);
-    if (buffer.flags & V4L2_BUF_FLAG_ERROR) {
-        throw std::runtime_error("Dequeued buffer marked erroneous by driver.");
-    }
+    return !(buffer.flags & V4L2_BUF_FLAG_ERROR);
 }
 
 std::vector<int> V4L2M2MDevice::Buffer::export_(unsigned flags) const
