@@ -368,6 +368,12 @@ int H264Context::set_controls()
     h264_va_matrix_to_v4l2(driver_data, *this, surface.params.h264.matrix, &matrix);
     h264_va_slice_to_v4l2(driver_data, *this, surface.params.h264.slice, surface.params.h264.picture, &slice);
 
+    // VA does not pass the PPS defaults, but the slice's active counts already equal them unless the slice overrides
+    // them. Hardware that parses slice headers itself (rkvdec) falls back to the PPS values only for slices without
+    // override, so the slice counts are correct either way. Slices of one picture that disagree are not handled.
+    pps.num_ref_idx_l0_default_active_minus1 = surface.params.h264.slice->num_ref_idx_l0_active_minus1;
+    pps.num_ref_idx_l1_default_active_minus1 = surface.params.h264.slice->num_ref_idx_l1_active_minus1;
+
     sps.profile_idc = profile;
     switch (surface.params.h264.slice->slice_type % 5) {
     case H264_SLICE_P:
