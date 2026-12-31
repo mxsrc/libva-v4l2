@@ -385,6 +385,27 @@ int32_t V4L2M2MDevice::get_control(uint32_t id) const {
     return ctrl.value;
 }
 
+std::optional<std::set<int64_t>> V4L2M2MDevice::menu_values(uint32_t id) const
+{
+    v4l2_queryctrl query = { .id = id };
+    if (ioctl(video_fd, VIDIOC_QUERYCTRL, &query) < 0) {
+        if (errno == EINVAL) {
+            return std::nullopt;
+        }
+        throw std::system_error(errno, std::generic_category());
+    }
+
+    // Menus may have gaps, QUERYMENU fails with EINVAL for those.
+    std::set<int64_t> result;
+    for (int64_t value = query.minimum; value <= query.maximum; value += 1) {
+        v4l2_querymenu menu = { .id = id, .index = static_cast<uint32_t>(value) };
+        if (ioctl(video_fd, VIDIOC_QUERYMENU, &menu) == 0) {
+            result.insert(value);
+        }
+    }
+    return result;
+}
+
 void V4L2M2MDevice::set_ext_control(int request_fd, unsigned id, void* data, unsigned size)
 {
     v4l2_ext_control control = {

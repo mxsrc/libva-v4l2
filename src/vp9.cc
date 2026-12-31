@@ -226,9 +226,15 @@ int VP9Context::set_controls()
 
 std::set<VAProfile> VP9Context::supported_profiles(const V4L2M2MDevice& device)
 {
-    // TODO: query `va_profile` control for more details
-    return (device.format_supported(device.output_buf_type, V4L2_PIX_FMT_VP9_FRAME))
-        ? std::set<VAProfile>(
-              { VAProfileVP9Profile0, VAProfileVP9Profile1, VAProfileVP9Profile2, VAProfileVP9Profile3 })
-        : std::set<VAProfile>();
+    if (!device.format_supported(device.output_buf_type, V4L2_PIX_FMT_VP9_FRAME)) {
+        return { };
+    }
+
+    // The driver only outputs 8-bit 4:2:0, which rules out profiles 1-3 (4:2:2/4:4:4, 10/12 bit). Devices without the
+    // profile control are assumed to decode profile 0, as every VP9 decoder does.
+    const auto profiles = device.menu_values(V4L2_CID_MPEG_VIDEO_VP9_PROFILE);
+    if (profiles && !profiles->contains(V4L2_MPEG_VIDEO_VP9_PROFILE_0)) {
+        return { };
+    }
+    return { VAProfileVP9Profile0 };
 }

@@ -76,6 +76,8 @@ public:
     bool format_supported(v4l2_buf_type type, unsigned pixelformat) const;
     const Buffer& buffer(v4l2_buf_type type, unsigned index);
     int32_t get_control(uint32_t id) const;
+    // Values offered by a menu control, nullopt if the device has no such control.
+    std::optional<std::set<int64_t>> menu_values(uint32_t id) const;
     void set_ext_control(int request_fd, unsigned id, void* data, unsigned size);
     void set_ext_controls(int request_fd, std::span<v4l2_ext_control> controls);
     void set_streaming(bool enable);
