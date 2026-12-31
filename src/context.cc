@@ -55,8 +55,9 @@ extern "C" {
 
 namespace {
 
-// Enough for a full H.264 DPB, the frame being decoded, and a few frames held by the client. Clients may pass no
-// render targets to vaCreateContext, so this is also the default pool size.
+// Initial pool size: a full H.264 DPB, the frame being decoded, and a few frames held by the client. Clients may pass
+// no render targets to vaCreateContext and may hold more surfaces (FFmpeg uses 23 for typical x264 streams), so the
+// pool grows on demand.
 constexpr size_t MIN_CAPTURE_BUFFERS = 16 + 1 + 3;
 
 } // namespace
@@ -190,9 +191,14 @@ void Context::bind_surface(VASurfaceID surface_id)
         throw std::runtime_error("Surface is bound to another context");
     }
 
-    const auto free = std::ranges::find(capture_bindings, VA_INVALID_SURFACE);
+    auto free = std::ranges::find(capture_bindings, VA_INVALID_SURFACE);
     if (free == capture_bindings.end()) {
-        throw std::runtime_error("No free CAPTURE buffer");
+        const auto size = capture_bindings.size();
+        if (!device.create_buffers(device.capture_buf_type, 1)) {
+            throw std::runtime_error("No free CAPTURE buffer, queue limit reached");
+        }
+        capture_bindings.resize(size + 1, VA_INVALID_SURFACE);
+        free = capture_bindings.begin() + size;
     }
     *free = surface_id;
 

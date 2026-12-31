@@ -26,6 +26,7 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <set>
 #include <span>
@@ -73,6 +74,8 @@ public:
     ~V4L2M2MDevice();
     void set_format(enum v4l2_buf_type type, unsigned int pixelformat, unsigned int width, unsigned int height);
     unsigned request_buffers(enum v4l2_buf_type type, unsigned count);
+    // Adds buffers in the current format, also while streaming. Returns how many were added, 0 at the queue's limit.
+    unsigned create_buffers(enum v4l2_buf_type type, unsigned count);
     bool format_supported(v4l2_buf_type type, unsigned pixelformat) const;
     const Buffer& buffer(v4l2_buf_type type, unsigned index);
     int32_t get_control(uint32_t id) const;
@@ -93,6 +96,7 @@ public:
     std::set<fourcc> supported_capture_formats;
 
 private:
-    std::vector<Buffer> capture_buffers;
-    std::vector<Buffer> output_buffers;
+    // Surfaces reference buffers, a deque keeps them in place when create_buffers adds more.
+    std::deque<Buffer> capture_buffers;
+    std::deque<Buffer> output_buffers;
 };

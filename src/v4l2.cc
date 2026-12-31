@@ -362,6 +362,29 @@ unsigned V4L2M2MDevice::request_buffers(v4l2_buf_type type, unsigned count)
     return buffers.size(); // Actual amount may differ
 }
 
+unsigned V4L2M2MDevice::create_buffers(v4l2_buf_type type, unsigned count)
+{
+    v4l2_create_buffers create = {
+        .count = count,
+        .memory = V4L2_MEMORY_MMAP,
+        .format = V4L2_TYPE_IS_CAPTURE(type) ? capture_format : output_format,
+    };
+
+    if (ioctl(video_fd, VIDIOC_CREATE_BUFS, &create) < 0) {
+        if (errno == ENOBUFS) {
+            return 0;
+        }
+        throw std::system_error(errno, std::generic_category());
+    }
+
+    auto& buffers = V4L2_TYPE_IS_CAPTURE(type) ? capture_buffers : output_buffers;
+    for (unsigned i = 0; i < create.count; i += 1) {
+        buffers.emplace_back(*this, type, create.index + i);
+    }
+
+    return create.count;
+}
+
 bool V4L2M2MDevice::format_supported(v4l2_buf_type type, unsigned pixelformat) const
 {
     for (v4l2_fmtdesc fmtdesc = { .type = type }; ioctl(video_fd, VIDIOC_ENUM_FMT, &fmtdesc) >= 0; fmtdesc.index += 1) {
