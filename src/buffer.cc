@@ -28,6 +28,7 @@
 #include "buffer.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -56,7 +57,6 @@ Buffer::Buffer(VABufferType type, unsigned count, unsigned size, VASurfaceID der
     , mapped(nullptr)
     , size(size)
     , derived_surface_id(derived_surface_id)
-    , info({ .handle = static_cast<uintptr_t>(-1) })
 {
 }
 
@@ -66,7 +66,6 @@ Buffer::Buffer(VABufferType type, std::span<uint8_t> memory, VASurfaceID derived
     , mapped(memory.data())
     , size(memory.size())
     , derived_surface_id(derived_surface_id)
-    , info({ .handle = static_cast<uintptr_t>(-1) })
 {
 }
 
@@ -126,6 +125,9 @@ VAStatus destroyBuffer(VADriverContextP context, VABufferID buffer_id)
     auto buffer_it = driver_data->buffers.find(buffer_id);
     if (buffer_it == driver_data->buffers.end()) {
         return VA_STATUS_ERROR_INVALID_BUFFER;
+    }
+    if (buffer_it->second.handle) {
+        close(buffer_it->second.handle->handle);
     }
     driver_data->buffers.erase(buffer_it);
 
@@ -192,10 +194,55 @@ VAStatus bufferInfo(
 
 VAStatus acquireBufferHandle(VADriverContextP context, VABufferID buffer_id, VABufferInfo* buffer_info)
 {
-    return VA_STATUS_ERROR_UNIMPLEMENTED;
+    auto driver_data = static_cast<DriverData*>(context->pDriverData);
+
+    if (!driver_data->buffers.contains(buffer_id)) {
+        return VA_STATUS_ERROR_INVALID_BUFFER;
+    }
+    auto& buffer = driver_data->buffers.at(buffer_id);
+
+    // Only images derived from a surface map its dma-buf, other buffers live in ordinary memory.
+    if (!buffer.mapped || !driver_data->surfaces.contains(buffer.derived_surface_id)) {
+        return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
+    }
+    // A zero mem_type leaves the choice to the driver.
+    if (buffer_info->mem_type != 0 && !(buffer_info->mem_type & VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME)) {
+        return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
+    }
+
+    if (!buffer.handle) {
+        const auto& memory = driver_data->surfaces.at(buffer.derived_surface_id).memory;
+        const int fd = fcntl(memory.buffer.fds[0], F_DUPFD_CLOEXEC, 0);
+        if (fd < 0) {
+            error_log(context, "Failed to duplicate dma-buf: %s\n", strerror(errno));
+            return VA_STATUS_ERROR_OPERATION_FAILED;
+        }
+        buffer.handle = VABufferInfo {
+            .handle = static_cast<uintptr_t>(fd),
+            .type = buffer.type,
+            .mem_type = VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME,
+            .mem_size = buffer.size,
+        };
+    }
+    *buffer_info = *buffer.handle;
+
+    return VA_STATUS_SUCCESS;
 }
 
 VAStatus releaseBufferHandle(VADriverContextP context, VABufferID buffer_id)
 {
-    return VA_STATUS_ERROR_UNIMPLEMENTED;
+    auto driver_data = static_cast<DriverData*>(context->pDriverData);
+
+    if (!driver_data->buffers.contains(buffer_id)) {
+        return VA_STATUS_ERROR_INVALID_BUFFER;
+    }
+    auto& buffer = driver_data->buffers.at(buffer_id);
+
+    if (!buffer.handle) {
+        return VA_STATUS_ERROR_INVALID_BUFFER;
+    }
+    close(buffer.handle->handle);
+    buffer.handle.reset();
+
+    return VA_STATUS_SUCCESS;
 }

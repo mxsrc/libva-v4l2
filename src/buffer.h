@@ -29,6 +29,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 
 extern "C" {
@@ -49,7 +50,8 @@ struct Buffer {
     uint8_t* mapped;
     unsigned int size;
     VASurfaceID derived_surface_id;
-    VABufferInfo info;
+    // Set while the client holds a dma-buf handle from vaAcquireBufferHandle.
+    std::optional<VABufferInfo> handle;
 };
 
 VAStatus createBuffer(VADriverContextP context, VAContextID context_id, VABufferType type, unsigned int size,
