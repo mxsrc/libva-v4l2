@@ -183,6 +183,12 @@ int MPEG2Context::set_controls()
     return 0;
 }
 
+std::vector<VASurfaceID> MPEG2Context::reference_surfaces(const Surface& surface) const
+{
+    const auto picture = surface.params.mpeg2.picture;
+    return { picture->forward_reference_picture, picture->backward_reference_picture };
+}
+
 std::set<VAProfile> MPEG2Context::supported_profiles(const V4L2M2MDevice& device)
 {
     return (device.format_supported(device.output_buf_type, V4L2_PIX_FMT_MPEG2_SLICE))

@@ -224,6 +224,12 @@ int VP9Context::set_controls()
     return VA_STATUS_SUCCESS;
 }
 
+std::vector<VASurfaceID> VP9Context::reference_surfaces(const Surface& surface) const
+{
+    const auto& frames = surface.params.vp9.picture->reference_frames;
+    return { std::begin(frames), std::end(frames) };
+}
+
 std::set<VAProfile> VP9Context::supported_profiles(const V4L2M2MDevice& device)
 {
     if (!device.format_supported(device.output_buf_type, V4L2_PIX_FMT_VP9_FRAME)) {

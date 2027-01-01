@@ -279,6 +279,12 @@ int VP8Context::set_controls()
     return VA_STATUS_SUCCESS;
 }
 
+std::vector<VASurfaceID> VP8Context::reference_surfaces(const Surface& surface) const
+{
+    const auto picture = surface.params.vp8.picture;
+    return { picture->last_ref_frame, picture->golden_ref_frame, picture->alt_ref_frame };
+}
+
 std::set<VAProfile> VP8Context::supported_profiles(const V4L2M2MDevice& device)
 {
     return (device.format_supported(device.output_buf_type, V4L2_PIX_FMT_VP8_FRAME))

@@ -42,6 +42,7 @@ extern "C" {
 #include "v4l2.h"
 
 struct DriverData;
+struct Surface;
 
 class Context {
 public:
@@ -60,13 +61,16 @@ public:
 
     virtual VAStatus store_buffer(const Buffer& buffer) const = 0;
     virtual int set_controls() = 0;
+    // Surfaces the picture's parameters name as references. They include every frame a later picture can reference.
+    virtual std::vector<VASurfaceID> reference_surfaces(const Surface& surface) const = 0;
 
-    // Gives the surface a CAPTURE slot unless it has one, replacing its memory if this decoder can't write into it.
-    // Slots last until the surface or the context is destroyed: the decoder finds reference frames by the timestamp
-    // of their slot, queueing other memory into a slot clears it.
-    void bind_surface(VASurfaceID surface_id);
+    // Replaces the surface's memory if this decoder can't write into it.
+    void prepare_surface(VASurfaceID surface_id);
     void unbind_surface(VASurfaceID surface_id);
-    void queue_destination(VASurfaceID surface_id) const;
+    // Queues the surface's memory into its CAPTURE slot. The decoder finds reference frames by the timestamp of their
+    // slot and queueing other memory into a slot clears it, so surfaces keep their slot. When all are taken, the slot
+    // of a surface the picture doesn't reference is reused.
+    void queue_destination(VASurfaceID surface_id);
     bool dequeue_destination() const;
     const V4L2M2MDevice::Buffer& source_buffer() const { return device.output_buffer(0); }
 

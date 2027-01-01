@@ -59,6 +59,7 @@ public:
         int picture_height, std::span<VASurfaceID> surface_ids);
     VAStatus store_buffer(const Buffer& buffer) const override;
     int set_controls() override;
+    std::vector<VASurfaceID> reference_surfaces(const Surface& surface) const override;
 
     uint8_t profile;
     struct h264_dpb dpb;

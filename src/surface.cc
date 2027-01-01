@@ -80,7 +80,7 @@ VAStatus createSurfaces2(VADriverContextP context, unsigned int format, unsigned
     }
 
     // Surfaces don't name a codec, the memory layout depends on it. Clients create the decoding config first, so
-    // allocate for its decoder. Context::bind_surface replaces memory that does not fit.
+    // allocate for its decoder. Context::prepare_surface replaces memory that does not fit.
     auto profile = driver_data->latest_profile;
     if (!profile) {
         const auto supported = Context::supported_profiles(driver_data->devices);

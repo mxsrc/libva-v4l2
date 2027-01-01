@@ -438,6 +438,17 @@ int H264Context::set_controls()
     return VA_STATUS_SUCCESS;
 }
 
+std::vector<VASurfaceID> H264Context::reference_surfaces(const Surface& surface) const
+{
+    std::vector<VASurfaceID> result;
+    for (const auto& pic : surface.params.h264.picture->ReferenceFrames) {
+        if (pic.picture_id != VA_INVALID_SURFACE && !(pic.flags & VA_PICTURE_H264_INVALID)) {
+            result.push_back(pic.picture_id);
+        }
+    }
+    return result;
+}
+
 std::set<VAProfile> H264Context::supported_profiles(const V4L2M2MDevice& device)
 {
     // TODO: query `h264_profile` control for more details

@@ -138,7 +138,7 @@ Context::Context(DriverData* driver_data, V4L2M2MDevice& dev, fourcc codec, int 
         capture_bindings.resize(device.request_capture_slots(VIDEO_MAX_FRAME), VA_INVALID_SURFACE);
 
         for (auto surface_id : surface_ids) {
-            bind_surface(surface_id);
+            prepare_surface(surface_id);
         }
 
         // Decoding completes within vaEndPicture, so one bitstream buffer suffices.
@@ -167,30 +167,21 @@ void Context::release()
     device.request_output_buffers(0);
 }
 
-void Context::bind_surface(VASurfaceID surface_id)
+void Context::prepare_surface(VASurfaceID surface_id)
 {
-    if (std::ranges::find(capture_bindings, surface_id) != capture_bindings.end()) {
+    auto& surface = driver_data->surfaces.at(surface_id);
+    const auto pixelformat = device.capture_format.fmt.pix_mp.pixelformat;
+    if (surface.memory.fits(pixelformat, destination_layout, destination_sizes)) {
         return;
     }
 
-    auto free = std::ranges::find(capture_bindings, VA_INVALID_SURFACE);
-    if (free == capture_bindings.end()) {
-        throw std::runtime_error("No free CAPTURE slot, queue limit reached");
+    if (surface.exported || surface.derived_images > 0) {
+        throw std::runtime_error("Surface memory does not fit the decoder and the client holds it");
     }
-
-    auto& surface = driver_data->surfaces.at(surface_id);
-    const auto pixelformat = device.capture_format.fmt.pix_mp.pixelformat;
+    surface.memory = SurfaceMemory(allocator, codec, picture_width, picture_height);
     if (!surface.memory.fits(pixelformat, destination_layout, destination_sizes)) {
-        if (surface.exported || surface.derived_images > 0) {
-            throw std::runtime_error("Surface memory does not fit the decoder and the client holds it");
-        }
-        surface.memory = SurfaceMemory(allocator, codec, picture_width, picture_height);
-        if (!surface.memory.fits(pixelformat, destination_layout, destination_sizes)) {
-            throw std::runtime_error("Allocated surface memory does not fit the decoder");
-        }
+        throw std::runtime_error("Allocated surface memory does not fit the decoder");
     }
-
-    *free = surface_id;
 }
 
 void Context::unbind_surface(VASurfaceID surface_id)
@@ -198,10 +189,25 @@ void Context::unbind_surface(VASurfaceID surface_id)
     std::ranges::replace(capture_bindings, surface_id, VA_INVALID_SURFACE);
 }
 
-void Context::queue_destination(VASurfaceID surface_id) const
+void Context::queue_destination(VASurfaceID surface_id)
 {
-    const auto slot = std::ranges::find(capture_bindings, surface_id) - capture_bindings.begin();
-    device.queue_dmabuf(slot, driver_data->surfaces.at(surface_id).memory.buffer);
+    const auto& surface = driver_data->surfaces.at(surface_id);
+
+    auto slot = std::ranges::find(capture_bindings, surface_id);
+    if (slot == capture_bindings.end()) {
+        slot = std::ranges::find(capture_bindings, VA_INVALID_SURFACE);
+    }
+    if (slot == capture_bindings.end()) {
+        const auto references = reference_surfaces(surface);
+        slot = std::ranges::find_if(
+            capture_bindings, [&](auto bound) { return std::ranges::find(references, bound) == references.end(); });
+    }
+    if (slot == capture_bindings.end()) {
+        throw std::runtime_error("Every CAPTURE slot holds a reference frame");
+    }
+
+    *slot = surface_id;
+    device.queue_dmabuf(slot - capture_bindings.begin(), surface.memory.buffer);
 }
 
 bool Context::dequeue_destination() const

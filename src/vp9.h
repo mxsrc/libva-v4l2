@@ -52,6 +52,8 @@ public:
         : Context(driver_data, device, bitstream_format, picture_width, picture_height, surface_ids) { };
     VAStatus store_buffer(const Buffer& buffer) const override;
     int set_controls() override;
+    // All eight reference slots, later frames may use any of them.
+    std::vector<VASurfaceID> reference_surfaces(const Surface& surface) const override;
 
 private:
     // Headers depend on earlier frames (loop filter deltas, segmentation, reference sizes), so one parser per stream.

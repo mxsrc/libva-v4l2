@@ -47,4 +47,5 @@ public:
         : Context(driver_data, device, bitstream_format, picture_width, picture_height, surface_ids) { };
     VAStatus store_buffer(const Buffer& buffer) const override;
     int set_controls() override;
+    std::vector<VASurfaceID> reference_surfaces(const Surface& surface) const override;
 };
