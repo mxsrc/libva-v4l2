@@ -293,15 +293,25 @@ VAStatus exportSurfaceHandle(
         surface_descriptor->objects[i].size = memory.buffer.lengths[i];
     }
 
-    surface_descriptor->num_layers = 1;
-
-    surface_descriptor->layers[0].drm_format = drm.format;
-    surface_descriptor->layers[0].num_planes = memory.layout.size();
-
-    for (unsigned i = 0; i < surface_descriptor->layers[0].num_planes; i++) {
-        surface_descriptor->layers[0].object_index[i] = memory.layout[i].physical_plane_index;
-        surface_descriptor->layers[0].pitch[i] = memory.layout[i].pitch;
-        surface_descriptor->layers[0].offset[i] = memory.layout[i].offset;
+    // One layer per plane unless the client asks for a single composed layer.
+    if (flags & VA_EXPORT_SURFACE_COMPOSED_LAYERS) {
+        surface_descriptor->num_layers = 1;
+        surface_descriptor->layers[0].drm_format = drm.format;
+        surface_descriptor->layers[0].num_planes = memory.layout.size();
+        for (unsigned i = 0; i < memory.layout.size(); i++) {
+            surface_descriptor->layers[0].object_index[i] = memory.layout[i].physical_plane_index;
+            surface_descriptor->layers[0].pitch[i] = memory.layout[i].pitch;
+            surface_descriptor->layers[0].offset[i] = memory.layout[i].offset;
+        }
+    } else {
+        surface_descriptor->num_layers = memory.layout.size();
+        for (unsigned i = 0; i < memory.layout.size(); i++) {
+            surface_descriptor->layers[i].drm_format = drm.planes[i];
+            surface_descriptor->layers[i].num_planes = 1;
+            surface_descriptor->layers[i].object_index[0] = memory.layout[i].physical_plane_index;
+            surface_descriptor->layers[i].pitch[0] = memory.layout[i].pitch;
+            surface_descriptor->layers[i].offset[0] = memory.layout[i].offset;
+        }
     }
 
     return VA_STATUS_SUCCESS;

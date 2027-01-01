@@ -52,6 +52,8 @@ struct Format {
     struct {
         fourcc format;
         uint64_t modifier;
+        // Format of each logical plane when exported as separate layers.
+        std::array<fourcc, 2> planes;
     } drm;
 };
 

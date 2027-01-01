@@ -50,9 +50,9 @@ BufferLayout nv12_derive_layout(unsigned width, unsigned height)
 
 const std::array<Format, 2> formats = {
     Format { { V4L2_PIX_FMT_NV12, &nv12_derive_layout }, { VA_FOURCC_NV12, VA_RT_FORMAT_YUV420 },
-        { DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR } },
+        { DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR, { DRM_FORMAT_R8, DRM_FORMAT_GR88 } } },
     Format { { V4L2_PIX_FMT_NV12M, nullptr }, { VA_FOURCC_NV12, VA_RT_FORMAT_YUV420 },
-        { DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR } },
+        { DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR, { DRM_FORMAT_R8, DRM_FORMAT_GR88 } } },
 };
 
 const Format& lookup_format(fourcc v4l2_fourcc)
