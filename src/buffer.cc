@@ -53,7 +53,18 @@ Buffer::Buffer(VABufferType type, unsigned count, unsigned size, VASurfaceID der
     : type(type)
     , count(count)
     , data(static_cast<uint8_t*>(calloc(size, count)))
+    , mapped(nullptr)
     , size(size)
+    , derived_surface_id(derived_surface_id)
+    , info({ .handle = static_cast<uintptr_t>(-1) })
+{
+}
+
+Buffer::Buffer(VABufferType type, std::span<uint8_t> memory, VASurfaceID derived_surface_id)
+    : type(type)
+    , count(1)
+    , mapped(memory.data())
+    , size(memory.size())
     , derived_surface_id(derived_surface_id)
     , info({ .handle = static_cast<uintptr_t>(-1) })
 {
@@ -91,6 +102,22 @@ VAStatus createBuffer(VADriverContextP context, VAContextID context_id, VABuffer
     return VA_STATUS_SUCCESS;
 }
 
+VAStatus createMappedBuffer(VADriverContextP context, VABufferType type, std::span<uint8_t> memory,
+    VASurfaceID derived_surface_id, VABufferID* buffer_id)
+{
+    auto driver_data = static_cast<DriverData*>(context->pDriverData);
+
+    std::lock_guard<std::mutex> guard(driver_data->mutex);
+    *buffer_id = smallest_free_key(driver_data->buffers);
+    auto [buffer, inserted]
+        = driver_data->buffers.emplace(std::make_pair(*buffer_id, Buffer(type, memory, derived_surface_id)));
+    if (!inserted) {
+        return VA_STATUS_ERROR_ALLOCATION_FAILED;
+    }
+
+    return VA_STATUS_SUCCESS;
+}
+
 VAStatus destroyBuffer(VADriverContextP context, VABufferID buffer_id)
 {
     auto driver_data = static_cast<DriverData*>(context->pDriverData);
@@ -114,7 +141,7 @@ VAStatus mapBuffer(VADriverContextP context, VABufferID buffer_id, void** data_m
     }
 
     /* Our buffers are always mapped. */
-    *data_map = driver_data->buffers.at(buffer_id).data.get();
+    *data_map = driver_data->buffers.at(buffer_id).memory();
 
     return VA_STATUS_SUCCESS;
 }

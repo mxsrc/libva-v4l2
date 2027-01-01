@@ -32,6 +32,7 @@
 #include <memory>
 #include <stdexcept>
 #include <system_error>
+#include <utility>
 
 extern "C" {
 #include <fcntl.h>
@@ -163,6 +164,52 @@ std::vector<std::string> enumerate_media_devices(udev* ctx)
 
 } // namespace
 
+Dmabuf::Dmabuf(Dmabuf&& other) noexcept
+    : fds(std::exchange(other.fds, { }))
+    , lengths(std::exchange(other.lengths, { }))
+    , mapping(std::exchange(other.mapping, { }))
+{
+}
+
+Dmabuf& Dmabuf::operator=(Dmabuf&& other) noexcept
+{
+    if (this != &other) {
+        this->~Dmabuf();
+        new (this) Dmabuf(std::move(other));
+    }
+    return *this;
+}
+
+Dmabuf::~Dmabuf()
+{
+    for (auto&& map : mapping) {
+        munmap(map.data(), map.size());
+    }
+    for (auto fd : fds) {
+        close(fd);
+    }
+}
+
+std::span<uint8_t> Dmabuf::map(unsigned plane) const
+{
+    if (mapping.empty()) {
+        std::vector<std::span<uint8_t>> result;
+        for (unsigned i = 0; i < fds.size(); i++) {
+            auto data = mmap(NULL, lengths[i], PROT_READ | PROT_WRITE, MAP_SHARED, fds[i], 0);
+            if (data == MAP_FAILED) {
+                const auto error = errno;
+                for (auto&& map : result) {
+                    munmap(map.data(), map.size());
+                }
+                throw std::system_error(error, std::generic_category());
+            }
+            result.emplace_back(static_cast<uint8_t*>(data), lengths[i]);
+        }
+        mapping = std::move(result);
+    }
+    return mapping[plane];
+}
+
 std::vector<std::pair<std::string, std::optional<std::string>>> V4L2M2MDevice::enumerate_devices()
 {
     std::vector<std::pair<std::string, std::optional<std::string>>> result;
@@ -243,38 +290,13 @@ void V4L2M2MDevice::Buffer::queue(int request_fd, timeval* timestamp, unsigned s
 
 bool V4L2M2MDevice::Buffer::dequeue() const
 {
-    struct v4l2_plane planes[VIDEO_MAX_PLANES] = {};
-    struct v4l2_buffer buffer = {
-        .index = index_,
-        .type = type_,
-        .memory = V4L2_MEMORY_MMAP,
-        .m = { .planes = planes },
-        .length = VIDEO_MAX_PLANES,
-    };
-
-    errno_wrapper(ioctl, owner_.video_fd, VIDIOC_DQBUF, &buffer);
-    return !(buffer.flags & V4L2_BUF_FLAG_ERROR);
-}
-
-std::vector<int> V4L2M2MDevice::Buffer::export_(unsigned flags) const
-{
-    std::vector<int> result;
-    for (unsigned i = 0; i < mapping_.size(); i++) {
-        v4l2_exportbuffer exportbuffer = {
-            .type = type_,
-            .index = index_,
-            .plane = i,
-            .flags = flags,
-        };
-
-        errno_wrapper(ioctl, owner_.video_fd, VIDIOC_EXPBUF, &exportbuffer);
-        result.push_back(exportbuffer.fd);
-    }
-    return result;
+    return owner_.dequeue(type_, V4L2_MEMORY_MMAP);
 }
 
 V4L2M2MDevice::V4L2M2MDevice(const std::string& video_path, const std::optional<std::string>& media_path)
-    : video_fd(errno_wrapper(open, video_path.c_str(), O_RDWR | O_NONBLOCK))
+    : video_path(video_path)
+    , media_path(media_path)
+    , video_fd(errno_wrapper(open, video_path.c_str(), O_RDWR | O_NONBLOCK))
     , media_fd((media_path) ? errno_wrapper(open, media_path->c_str(), O_RDWR | O_NONBLOCK) : -1)
     , capabilities(query_capabilities(video_fd))
     , capture_buf_type(
@@ -290,7 +312,9 @@ V4L2M2MDevice::V4L2M2MDevice(const std::string& video_path, const std::optional<
 }
 
 V4L2M2MDevice::V4L2M2MDevice(V4L2M2MDevice&& other)
-    : video_fd(std::move(other.video_fd))
+    : video_path(std::move(other.video_path))
+    , media_path(std::move(other.media_path))
+    , video_fd(std::move(other.video_fd))
     , media_fd(std::move(other.media_fd))
     , capabilities(std::move(other.capabilities))
     , capture_buf_type(std::move(other.capture_buf_type))
@@ -299,10 +323,8 @@ V4L2M2MDevice::V4L2M2MDevice(V4L2M2MDevice&& other)
     , output_format(std::move(other.output_format))
     , supported_output_formats(std::move(other.supported_output_formats))
     , supported_capture_formats(std::move(other.supported_capture_formats))
-    , capture_buffers(std::move(other.capture_buffers))
     , output_buffers(std::move(other.output_buffers))
 {
-    other.capture_buffers.clear();
     other.output_buffers.clear();
     other.video_fd = -1;
     other.media_fd = -1;
@@ -342,47 +364,127 @@ void V4L2M2MDevice::set_format(v4l2_buf_type type, unsigned int pixelformat, uns
     errno_wrapper(ioctl, video_fd, VIDIOC_S_FMT, format);
 }
 
-unsigned V4L2M2MDevice::request_buffers(v4l2_buf_type type, unsigned count)
+std::vector<unsigned> V4L2M2MDevice::plane_sizes(v4l2_buf_type type) const
 {
-    struct v4l2_requestbuffers req_buffers = {
-        .count = count,
-        .type = type,
-        .memory = V4L2_MEMORY_MMAP,
-    };
-
-    errno_wrapper(ioctl, video_fd, VIDIOC_REQBUFS, &req_buffers);
-
-    auto& buffers = V4L2_TYPE_IS_CAPTURE(type) ? capture_buffers : output_buffers;
-
-    buffers.clear();
-    for (unsigned i = 0; i < req_buffers.count; i += 1) {
-        buffers.emplace_back(*this, type, i);
+    const auto& format = V4L2_TYPE_IS_CAPTURE(type) ? capture_format : output_format;
+    if (!V4L2_TYPE_IS_MULTIPLANAR(type)) {
+        return { format.fmt.pix.sizeimage };
     }
 
-    return buffers.size(); // Actual amount may differ
+    std::vector<unsigned> result;
+    for (unsigned i = 0; i < format.fmt.pix_mp.num_planes; i++) {
+        result.push_back(format.fmt.pix_mp.plane_fmt[i].sizeimage);
+    }
+    return result;
 }
 
-unsigned V4L2M2MDevice::create_buffers(v4l2_buf_type type, unsigned count)
+Dmabuf V4L2M2MDevice::allocate_dmabuf()
 {
-    v4l2_create_buffers create = {
-        .count = count,
+    v4l2_requestbuffers request = {
+        .count = 1,
+        .type = capture_buf_type,
         .memory = V4L2_MEMORY_MMAP,
-        .format = V4L2_TYPE_IS_CAPTURE(type) ? capture_format : output_format,
+    };
+    errno_wrapper(ioctl, video_fd, VIDIOC_REQBUFS, &request);
+
+    Dmabuf result;
+    try {
+        v4l2_plane planes[VIDEO_MAX_PLANES] = { };
+        v4l2_buffer buffer = {
+            .index = 0,
+            .type = capture_buf_type,
+            .m = { .planes = planes },
+            .length = VIDEO_MAX_PLANES,
+        };
+        errno_wrapper(ioctl, video_fd, VIDIOC_QUERYBUF, &buffer);
+
+        const bool multiplanar = V4L2_TYPE_IS_MULTIPLANAR(capture_buf_type);
+        for (unsigned i = 0; i < (multiplanar ? buffer.length : 1); i++) {
+            v4l2_exportbuffer exportbuffer = {
+                .type = capture_buf_type,
+                .index = 0,
+                .plane = i,
+                .flags = O_RDWR | O_CLOEXEC,
+            };
+            errno_wrapper(ioctl, video_fd, VIDIOC_EXPBUF, &exportbuffer);
+            result.fds.push_back(exportbuffer.fd);
+            result.lengths.push_back(multiplanar ? planes[i].length : buffer.length);
+        }
+    } catch (...) {
+        request.count = 0;
+        ioctl(video_fd, VIDIOC_REQBUFS, &request);
+        throw;
+    }
+
+    request.count = 0;
+    errno_wrapper(ioctl, video_fd, VIDIOC_REQBUFS, &request);
+    return result;
+}
+
+unsigned V4L2M2MDevice::request_output_buffers(unsigned count)
+{
+    v4l2_requestbuffers request = {
+        .count = count,
+        .type = output_buf_type,
+        .memory = V4L2_MEMORY_MMAP,
+    };
+    errno_wrapper(ioctl, video_fd, VIDIOC_REQBUFS, &request);
+
+    output_buffers.clear();
+    for (unsigned i = 0; i < request.count; i += 1) {
+        output_buffers.emplace_back(*this, output_buf_type, i);
+    }
+
+    return output_buffers.size(); // Actual amount may differ
+}
+
+unsigned V4L2M2MDevice::request_capture_slots(unsigned count)
+{
+    v4l2_requestbuffers request = {
+        .count = count,
+        .type = capture_buf_type,
+        .memory = V4L2_MEMORY_DMABUF,
+    };
+    errno_wrapper(ioctl, video_fd, VIDIOC_REQBUFS, &request);
+    return request.count;
+}
+
+void V4L2M2MDevice::queue_dmabuf(unsigned index, const Dmabuf& memory) const
+{
+    v4l2_plane planes[VIDEO_MAX_PLANES] = { };
+    v4l2_buffer buffer = {
+        .index = index,
+        .type = capture_buf_type,
+        .memory = V4L2_MEMORY_DMABUF,
     };
 
-    if (ioctl(video_fd, VIDIOC_CREATE_BUFS, &create) < 0) {
-        if (errno == ENOBUFS) {
-            return 0;
+    if (V4L2_TYPE_IS_MULTIPLANAR(capture_buf_type)) {
+        for (unsigned i = 0; i < memory.fds.size(); i++) {
+            planes[i].m.fd = memory.fds[i];
+            planes[i].length = memory.lengths[i];
         }
-        throw std::system_error(errno, std::generic_category());
+        buffer.m.planes = planes;
+        buffer.length = memory.fds.size();
+    } else {
+        buffer.m.fd = memory.fds[0];
+        buffer.length = memory.lengths[0];
     }
 
-    auto& buffers = V4L2_TYPE_IS_CAPTURE(type) ? capture_buffers : output_buffers;
-    for (unsigned i = 0; i < create.count; i += 1) {
-        buffers.emplace_back(*this, type, create.index + i);
-    }
+    errno_wrapper(ioctl, video_fd, VIDIOC_QBUF, &buffer);
+}
 
-    return create.count;
+bool V4L2M2MDevice::dequeue(v4l2_buf_type type, v4l2_memory memory) const
+{
+    v4l2_plane planes[VIDEO_MAX_PLANES] = { };
+    v4l2_buffer buffer = {
+        .type = type,
+        .memory = memory,
+        .m = { .planes = planes },
+        .length = VIDEO_MAX_PLANES,
+    };
+
+    errno_wrapper(ioctl, video_fd, VIDIOC_DQBUF, &buffer);
+    return !(buffer.flags & V4L2_BUF_FLAG_ERROR);
 }
 
 bool V4L2M2MDevice::format_supported(v4l2_buf_type type, unsigned pixelformat) const
@@ -393,11 +495,6 @@ bool V4L2M2MDevice::format_supported(v4l2_buf_type type, unsigned pixelformat) c
         }
     }
     return false;
-}
-
-const V4L2M2MDevice::Buffer& V4L2M2MDevice::buffer(v4l2_buf_type type, unsigned index)
-{
-    return (V4L2_TYPE_IS_CAPTURE(type) ? capture_buffers : output_buffers)[index];
 }
 
 int32_t V4L2M2MDevice::get_control(uint32_t id) const {

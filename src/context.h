@@ -27,7 +27,10 @@
 
 #pragma once
 
+#include <functional>
+#include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 extern "C" {
@@ -45,33 +48,44 @@ public:
     static Context* create(DriverData* driver_data, VAProfile profile, int picture_width, int picture_height,
         std::span<VASurfaceID> surface_ids);
     static std::set<VAProfile> supported_profiles(const std::vector<V4L2M2MDevice>& devices);
+    // The device and bitstream format that decode the profile, nullopt if none.
+    static std::optional<std::pair<std::reference_wrapper<V4L2M2MDevice>, fourcc>> decoder(
+        std::vector<V4L2M2MDevice>& devices, VAProfile profile);
 
-    Context(DriverData* driver_data, V4L2M2MDevice& device, fourcc pixelformat, int picture_width, int picture_height,
+    // Decodes on its own file of the device, so formats and queues are independent of other contexts. The device
+    // itself allocates surface memory.
+    Context(DriverData* driver_data, V4L2M2MDevice& device, fourcc codec, int picture_width, int picture_height,
         std::span<VASurfaceID> surface_ids);
     virtual ~Context();
 
     virtual VAStatus store_buffer(const Buffer& buffer) const = 0;
     virtual int set_controls() = 0;
 
-    // Binds the surface to a free CAPTURE buffer unless it is bound already. Bindings last until the surface or the
-    // context is destroyed, so decoded references stay intact.
+    // Gives the surface a CAPTURE slot unless it has one, replacing its memory if this decoder can't write into it.
+    // Slots last until the surface or the context is destroyed: the decoder finds reference frames by the timestamp
+    // of their slot, queueing other memory into a slot clears it.
     void bind_surface(VASurfaceID surface_id);
     void unbind_surface(VASurfaceID surface_id);
-    const V4L2M2MDevice::Buffer& source_buffer() { return device.buffer(device.output_buf_type, 0); }
+    void queue_destination(VASurfaceID surface_id) const;
+    bool dequeue_destination() const;
+    const V4L2M2MDevice::Buffer& source_buffer() const { return device.output_buffer(0); }
 
     VASurfaceID render_surface_id;
     int picture_width;
     int picture_height;
     DriverData* driver_data;
-    V4L2M2MDevice& device;
+    V4L2M2MDevice device;
 
 private:
     // Unbinds all surfaces and frees the device's buffers.
     void release();
 
-    // Indexed by CAPTURE buffer, VA_INVALID_SURFACE if free.
+    V4L2M2MDevice& allocator;
+    fourcc codec;
+    // Indexed by CAPTURE slot, VA_INVALID_SURFACE if free.
     std::vector<VASurfaceID> capture_bindings;
     BufferLayout destination_layout;
+    std::vector<unsigned> destination_sizes;
 };
 
 VAStatus createContext(VADriverContextP va_context, VAConfigID config_id, int picture_width, int picture_height,

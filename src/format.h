@@ -35,6 +35,8 @@ struct LogicalPlane {
     unsigned size;
     unsigned pitch;
     unsigned offset;
+
+    bool operator==(const LogicalPlane&) const = default;
 };
 using BufferLayout = std::vector<LogicalPlane>;
 
@@ -57,3 +59,5 @@ extern const std::array<Format, 2> formats;
 const Format& lookup_format(fourcc v4l2_fourcc);
 // First format with the VA RT format that the device can decode to, formats.end() if none.
 std::array<Format, 2>::const_iterator matching_format(const V4L2M2MDevice& device, uint32_t rt_format);
+// Sets the bitstream format and the matching 4:2:0 CAPTURE format, returns where the decoder writes the planes.
+BufferLayout negotiate_decode_format(V4L2M2MDevice& device, fourcc codec, unsigned width, unsigned height);

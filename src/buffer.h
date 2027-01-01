@@ -29,6 +29,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
 
 extern "C" {
 #include <va/va.h>
@@ -37,10 +38,15 @@ extern "C" {
 
 struct Buffer {
     Buffer(VABufferType type, unsigned count, unsigned size, VASurfaceID derived_surface_id);
+    // Wraps memory owned elsewhere, the surface memory of a derived image.
+    Buffer(VABufferType type, std::span<uint8_t> memory, VASurfaceID derived_surface_id);
+
+    uint8_t* memory() const { return mapped ? mapped : data.get(); }
 
     VABufferType type;
     unsigned count;
     std::unique_ptr<uint8_t> data;
+    uint8_t* mapped;
     unsigned int size;
     VASurfaceID derived_surface_id;
     VABufferInfo info;
@@ -48,6 +54,8 @@ struct Buffer {
 
 VAStatus createBuffer(VADriverContextP context, VAContextID context_id, VABufferType type, unsigned int size,
     unsigned int count, void* data, VABufferID* buffer_id);
+VAStatus createMappedBuffer(VADriverContextP context, VABufferType type, std::span<uint8_t> memory,
+    VASurfaceID derived_surface_id, VABufferID* buffer_id);
 VAStatus destroyBuffer(VADriverContextP context, VABufferID buffer_id);
 VAStatus mapBuffer(VADriverContextP context, VABufferID buffer_id, void** data_map);
 VAStatus unmapBuffer(VADriverContextP context, VABufferID buffer_id);

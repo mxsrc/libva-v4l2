@@ -26,7 +26,6 @@
 #pragma once
 
 #include <cstdint>
-#include <deque>
 #include <optional>
 #include <set>
 #include <span>
@@ -39,6 +38,24 @@ extern "C" {
 
 using fourcc = uint32_t;
 
+// The memory of one V4L2 buffer as dma-bufs, one per plane. Owns the file descriptors and a CPU mapping made on
+// first use.
+class Dmabuf {
+public:
+    Dmabuf() = default;
+    Dmabuf(Dmabuf&& other) noexcept;
+    Dmabuf& operator=(Dmabuf&& other) noexcept;
+    ~Dmabuf();
+
+    std::span<uint8_t> map(unsigned plane) const;
+
+    std::vector<int> fds;
+    std::vector<unsigned> lengths;
+
+private:
+    mutable std::vector<std::span<uint8_t>> mapping;
+};
+
 class V4L2M2MDevice {
 public:
     class Buffer {
@@ -46,9 +63,7 @@ public:
         void queue(int request_fd = -1, timeval* timestamp = nullptr, unsigned size = 0) const;
         // Returns false if the driver flagged the buffer as erroneous. It is dequeued either way.
         bool dequeue() const;
-        std::vector<int> export_(unsigned flags) const;
         std::vector<std::span<uint8_t>> mapping() const { return mapping_; }
-        V4L2M2MDevice& owner() const { return owner_; }
 
         Buffer(V4L2M2MDevice& owner, v4l2_buf_type type, unsigned index);
         Buffer(Buffer&& other);
@@ -73,11 +88,20 @@ public:
     V4L2M2MDevice& operator=(V4L2M2MDevice&& other);
     ~V4L2M2MDevice();
     void set_format(enum v4l2_buf_type type, unsigned int pixelformat, unsigned int width, unsigned int height);
-    unsigned request_buffers(enum v4l2_buf_type type, unsigned count);
-    // Adds buffers in the current format, also while streaming. Returns how many were added, 0 at the queue's limit.
-    unsigned create_buffers(enum v4l2_buf_type type, unsigned count);
+    // Sizes the current format needs per plane.
+    std::vector<unsigned> plane_sizes(v4l2_buf_type type) const;
+    // Allocates one CAPTURE buffer in the current format and exports it. The queue is freed again, the dma-bufs keep
+    // the memory alive (V4L2_BUF_CAP_SUPPORTS_ORPHANED_BUFS), so the next allocation may use another format.
+    Dmabuf allocate_dmabuf();
+    // Mapped MMAP buffers for bitstream data.
+    unsigned request_output_buffers(unsigned count);
+    // DMABUF slots for decoded frames. They hold no memory, queue_dmabuf passes it with each frame.
+    unsigned request_capture_slots(unsigned count);
+    void queue_dmabuf(unsigned index, const Dmabuf& memory) const;
+    // Returns false if the driver flagged the buffer as erroneous. It is dequeued either way.
+    bool dequeue(v4l2_buf_type type, v4l2_memory memory) const;
     bool format_supported(v4l2_buf_type type, unsigned pixelformat) const;
-    const Buffer& buffer(v4l2_buf_type type, unsigned index);
+    const Buffer& output_buffer(unsigned index) const { return output_buffers[index]; }
     int32_t get_control(uint32_t id) const;
     // Values offered by a menu control, nullopt if the device has no such control.
     std::optional<std::set<int64_t>> menu_values(uint32_t id) const;
@@ -85,6 +109,8 @@ public:
     void set_ext_controls(int request_fd, std::span<v4l2_ext_control> controls);
     void set_streaming(bool enable);
 
+    std::string video_path;
+    std::optional<std::string> media_path;
     int video_fd;
     int media_fd;
     const uint32_t capabilities;
@@ -96,7 +122,5 @@ public:
     std::set<fourcc> supported_capture_formats;
 
 private:
-    // Surfaces reference buffers, a deque keeps them in place when create_buffers adds more.
-    std::deque<Buffer> capture_buffers;
-    std::deque<Buffer> output_buffers;
+    std::vector<Buffer> output_buffers;
 };

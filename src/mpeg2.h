@@ -41,11 +41,12 @@ class V4L2M2MDevice;
 
 class MPEG2Context : public Context {
 public:
+    static constexpr fourcc bitstream_format = V4L2_PIX_FMT_MPEG2_SLICE;
     static std::set<VAProfile> supported_profiles(const V4L2M2MDevice& device);
 
     MPEG2Context(DriverData* driver_data, V4L2M2MDevice& device, int picture_width, int picture_height,
         std::span<VASurfaceID> surface_ids)
-        : Context(driver_data, device, V4L2_PIX_FMT_MPEG2_SLICE, picture_width, picture_height, surface_ids) {};
+        : Context(driver_data, device, bitstream_format, picture_width, picture_height, surface_ids) { };
     VAStatus store_buffer(const Buffer& buffer) const override;
     int set_controls() override;
 };

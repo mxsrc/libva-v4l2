@@ -30,6 +30,9 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <mutex>
+#include <span>
+#include <system_error>
 #include <va/va.h>
 
 extern "C" {
@@ -54,17 +57,21 @@ VAStatus copy_surface_to_image(DriverData* driver_data, const Surface& surface, 
     }
     auto& buffer = driver_data->buffers.at(image->buf);
 
-    assert(image->num_planes == surface.logical_destination_layout.size());
-    const auto& mapping = surface.destination_buffer->get().mapping();
-    for (i = 0; i < surface.logical_destination_layout.size(); i++) {
-        const auto& plane = surface.logical_destination_layout[i];
-        const auto source = mapping[plane.physical_plane_index].data() + plane.offset;
+    const auto& layout = surface.memory.layout;
+    assert(image->num_planes == layout.size());
+    for (i = 0; i < layout.size(); i++) {
+        const auto& plane = layout[i];
+        std::span<uint8_t> mapping;
+        try {
+            mapping = surface.memory.buffer.map(plane.physical_plane_index);
+        } catch (std::system_error&) {
+            return VA_STATUS_ERROR_OPERATION_FAILED;
+        }
+        const auto source = mapping.data() + plane.offset;
         const auto dest = buffer.data.get() + image->offsets[i];
 
         // Image planes may be smaller than buffer due to decoding blocks
-        const auto size
-            = ((i < (surface.logical_destination_layout.size() - 1)) ? image->offsets[i + 1] : image->data_size)
-            - image->offsets[i];
+        const auto size = ((i < (layout.size() - 1)) ? image->offsets[i + 1] : image->data_size) - image->offsets[i];
         if (plane.pitch == image->pitches[i]) {
             std::copy_n(source, size, dest);
             continue;
@@ -136,6 +143,13 @@ VAStatus destroyImage(VADriverContextP context, VAImageID image_id)
     }
     auto& image = driver_data->images.at(image_id);
 
+    if (driver_data->buffers.contains(image.buf)) {
+        const auto& buffer = driver_data->buffers.at(image.buf);
+        if (buffer.mapped && driver_data->surfaces.contains(buffer.derived_surface_id)) {
+            driver_data->surfaces.at(buffer.derived_surface_id).derived_images -= 1;
+        }
+    }
+
     VAStatus status = destroyBuffer(context, image.buf);
     if (status != VA_STATUS_SUCCESS) {
         return status;
@@ -158,28 +172,63 @@ VAStatus deriveImage(VADriverContextP context, VASurfaceID surface_id, VAImage* 
         return VA_STATUS_ERROR_INVALID_SURFACE;
     }
     auto& surface = driver_data->surfaces.at(surface_id);
+    const auto& memory = surface.memory;
 
-    // Attempt to derive image from uninitialized surface
-    if (!surface.destination_buffer) {
+    // One VA buffer can't span planes in separate dma-bufs (NV12M), those images get a copy.
+    if (memory.buffer.fds.size() > 1) {
+        format.fourcc = VA_FOURCC_NV12;
+
+        VAStatus status = createImage(context, &format, surface.width, surface.height, image);
+        if (status != VA_STATUS_SUCCESS)
+            return status;
+
+        status = copy_surface_to_image(driver_data, surface, image);
+        if (status != VA_STATUS_SUCCESS)
+            return status;
+
+        surface.status = VASurfaceReady;
+
+        if (!driver_data->buffers.contains(image->buf)) {
+            return VA_STATUS_ERROR_INVALID_BUFFER;
+        }
+        driver_data->buffers.at(image->buf).derived_surface_id = surface_id;
+
+        return VA_STATUS_SUCCESS;
+    }
+
+    std::span<uint8_t> mapping;
+    try {
+        mapping = memory.buffer.map(0);
+    } catch (std::system_error& e) {
+        error_log(context, "Failed to map surface: %s\n", e.what());
         return VA_STATUS_ERROR_OPERATION_FAILED;
     }
 
-    format.fourcc = VA_FOURCC_NV12;
-
-    VAStatus status = createImage(context, &format, surface.width, surface.height, image);
-    if (status != VA_STATUS_SUCCESS)
-        return status;
-
-    status = copy_surface_to_image(driver_data, surface, image);
-    if (status != VA_STATUS_SUCCESS)
-        return status;
-
-    surface.status = VASurfaceReady;
-
-    if (!driver_data->buffers.contains(image->buf)) {
-        return VA_STATUS_ERROR_INVALID_BUFFER;
+    memset(image, 0, sizeof(*image));
+    image->format = { .fourcc = VA_FOURCC_NV12, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 12 };
+    image->width = surface.width;
+    image->height = surface.height;
+    image->num_planes = memory.layout.size();
+    for (unsigned i = 0; i < image->num_planes; i += 1) {
+        image->pitches[i] = memory.layout[i].pitch;
+        image->offsets[i] = memory.layout[i].offset;
     }
-    driver_data->buffers.at(image->buf).derived_surface_id = surface_id;
+    image->data_size = mapping.size();
+
+    VAStatus status = createMappedBuffer(context, VAImageBufferType, mapping, surface_id, &image->buf);
+    if (status != VA_STATUS_SUCCESS) {
+        return status;
+    }
+
+    std::lock_guard<std::mutex> guard(driver_data->mutex);
+    image->image_id = smallest_free_key(driver_data->images);
+    auto [image_it, inserted] = driver_data->images.emplace(std::make_pair(image->image_id, *image));
+    if (!inserted) {
+        return VA_STATUS_ERROR_ALLOCATION_FAILED;
+    }
+
+    surface.derived_images += 1;
+    surface.status = VASurfaceReady;
 
     return VA_STATUS_SUCCESS;
 }
@@ -214,13 +263,7 @@ VAStatus getImage(VADriverContextP context, VASurfaceID surface_id, int x, int y
     if (x != 0 || y != 0 || width != image.width || height != image.height)
         return VA_STATUS_ERROR_UNIMPLEMENTED;
 
-    // Never decoded into, e.g. after a failed vaBeginPicture.
-    const auto& surface = driver_data->surfaces.at(surface_id);
-    if (!surface.destination_buffer) {
-        return VA_STATUS_ERROR_INVALID_SURFACE;
-    }
-
-    return copy_surface_to_image(driver_data, surface, &image);
+    return copy_surface_to_image(driver_data, driver_data->surfaces.at(surface_id), &image);
 }
 
 VAStatus putImage(VADriverContextP context, VASurfaceID surface_id, VAImageID image, int src_x, int src_y,

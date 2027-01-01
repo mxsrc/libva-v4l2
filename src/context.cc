@@ -53,15 +53,6 @@ extern "C" {
 #include "vp9.h"
 #endif
 
-namespace {
-
-// Initial pool size: a full H.264 DPB, the frame being decoded, and a few frames held by the client. Clients may pass
-// no render targets to vaCreateContext and may hold more surfaces (FFmpeg uses 23 for typical x264 streams), so the
-// pool grows on demand.
-constexpr size_t MIN_CAPTURE_BUFFERS = 16 + 1 + 3;
-
-} // namespace
-
 std::set<VAProfile> Context::supported_profiles(const std::vector<V4L2M2MDevice>& devices)
 {
     std::set<VAProfile> result;
@@ -84,71 +75,74 @@ std::set<VAProfile> Context::supported_profiles(const std::vector<V4L2M2MDevice>
     return result;
 }
 
-Context* Context::create(DriverData* driver_data, VAProfile profile, int picture_width, int picture_height,
-    std::span<VASurfaceID> surface_ids)
+std::optional<std::pair<std::reference_wrapper<V4L2M2MDevice>, fourcc>> Context::decoder(
+    std::vector<V4L2M2MDevice>& devices, VAProfile profile)
 {
-    for (auto&& device : driver_data->devices) {
+    for (auto&& device : devices) {
         if (MPEG2Context::supported_profiles(device).contains(profile)) {
-            return new MPEG2Context(driver_data, device, picture_width, picture_height, surface_ids);
+            return std::pair { std::ref(device), MPEG2Context::bitstream_format };
         }
         if (H264Context::supported_profiles(device).contains(profile)) {
-            return new H264Context(driver_data, device, profile, picture_width, picture_height, surface_ids);
+            return std::pair { std::ref(device), H264Context::bitstream_format };
         }
         if (VP8Context::supported_profiles(device).contains(profile)) {
-            return new VP8Context(driver_data, device, picture_width, picture_height, surface_ids);
+            return std::pair { std::ref(device), VP8Context::bitstream_format };
         }
 #ifdef ENABLE_VP9
         if (VP9Context::supported_profiles(device).contains(profile)) {
-            return new VP9Context(driver_data, device, picture_width, picture_height, surface_ids);
+            return std::pair { std::ref(device), VP9Context::bitstream_format };
         }
 #endif
     }
+    return std::nullopt;
+}
 
+Context* Context::create(DriverData* driver_data, VAProfile profile, int picture_width, int picture_height,
+    std::span<VASurfaceID> surface_ids)
+{
+    const auto decoder = Context::decoder(driver_data->devices, profile);
+    if (!decoder) {
+        throw std::invalid_argument("Unimplemented profile");
+    }
+    auto& [device, codec] = *decoder;
+
+    switch (codec) {
+    case MPEG2Context::bitstream_format:
+        return new MPEG2Context(driver_data, device, picture_width, picture_height, surface_ids);
+    case H264Context::bitstream_format:
+        return new H264Context(driver_data, device, profile, picture_width, picture_height, surface_ids);
+    case VP8Context::bitstream_format:
+        return new VP8Context(driver_data, device, picture_width, picture_height, surface_ids);
+#ifdef ENABLE_VP9
+    case VP9Context::bitstream_format:
+        return new VP9Context(driver_data, device, picture_width, picture_height, surface_ids);
+#endif
+    }
     throw std::invalid_argument("Unimplemented profile");
 }
 
-Context::Context(DriverData* driver_data, V4L2M2MDevice& dev, fourcc pixelformat, int picture_width, int picture_height,
+Context::Context(DriverData* driver_data, V4L2M2MDevice& dev, fourcc codec, int picture_width, int picture_height,
     std::span<VASurfaceID> surface_ids)
     : render_surface_id(VA_INVALID_ID)
     , picture_width(picture_width)
     , picture_height(picture_height)
     , driver_data(driver_data)
-    , device(dev)
+    , device(dev.video_path, dev.media_path)
+    , allocator(dev)
+    , codec(codec)
+    , destination_layout(negotiate_decode_format(device, codec, picture_width, picture_height))
+    , destination_sizes(device.plane_sizes(device.capture_buf_type))
 {
-    device.set_format(device.output_buf_type, pixelformat, picture_width, picture_height);
-
-    // The capture formats offered depend on the output format.
-    const auto format = matching_format(device, VA_RT_FORMAT_YUV420);
-    if (format == formats.end()) {
-        throw std::invalid_argument("No supported capture format");
-    }
-    device.set_format(device.capture_buf_type, format->v4l2.format, picture_width, picture_height);
-
-    const auto& driver_format = device.capture_format.fmt.pix_mp;
-    if (format->v4l2.derive_layout) { // (logical) single plane
-        destination_layout = format->v4l2.derive_layout(driver_format.width, driver_format.height);
-    } else {
-        for (unsigned i = 0; i < driver_format.num_planes; i += 1) {
-            destination_layout.push_back({
-                i,
-                driver_format.plane_fmt[i].sizeimage,
-                driver_format.plane_fmt[i].bytesperline,
-                (i > 0) ? (destination_layout[i - 1].offset + destination_layout[i - 1].size) : 0,
-            });
-        }
-    }
-
     try {
-        capture_bindings.resize(
-            device.request_buffers(device.capture_buf_type, std::max(surface_ids.size(), MIN_CAPTURE_BUFFERS)),
-            VA_INVALID_SURFACE);
+        // Slots hold no memory, so take as many as the queue allows.
+        capture_bindings.resize(device.request_capture_slots(VIDEO_MAX_FRAME), VA_INVALID_SURFACE);
 
         for (auto surface_id : surface_ids) {
             bind_surface(surface_id);
         }
 
         // Decoding completes within vaEndPicture, so one bitstream buffer suffices.
-        device.request_buffers(device.output_buf_type, 1);
+        device.request_output_buffers(1);
 
         device.set_streaming(true);
     } catch (...) {
@@ -164,20 +158,13 @@ Context::~Context()
 
 void Context::release()
 {
-    for (auto surface_id : capture_bindings) {
-        if (surface_id != VA_INVALID_SURFACE) {
-            auto& surface = driver_data->surfaces.at(surface_id);
-            surface.destination_buffer.reset();
-            surface.logical_destination_layout.clear();
-        }
-    }
     if (driver_data->surfaces.contains(render_surface_id)) {
         driver_data->surfaces.at(render_surface_id).source_buffer.reset();
     }
 
     device.set_streaming(false);
-    device.request_buffers(device.capture_buf_type, 0);
-    device.request_buffers(device.output_buf_type, 0);
+    device.request_capture_slots(0);
+    device.request_output_buffers(0);
 }
 
 void Context::bind_surface(VASurfaceID surface_id)
@@ -186,24 +173,24 @@ void Context::bind_surface(VASurfaceID surface_id)
         return;
     }
 
-    auto& surface = driver_data->surfaces.at(surface_id);
-    if (surface.destination_buffer) {
-        throw std::runtime_error("Surface is bound to another context");
-    }
-
     auto free = std::ranges::find(capture_bindings, VA_INVALID_SURFACE);
     if (free == capture_bindings.end()) {
-        const auto size = capture_bindings.size();
-        if (!device.create_buffers(device.capture_buf_type, 1)) {
-            throw std::runtime_error("No free CAPTURE buffer, queue limit reached");
-        }
-        capture_bindings.resize(size + 1, VA_INVALID_SURFACE);
-        free = capture_bindings.begin() + size;
+        throw std::runtime_error("No free CAPTURE slot, queue limit reached");
     }
-    *free = surface_id;
 
-    surface.destination_buffer = std::cref(device.buffer(device.capture_buf_type, free - capture_bindings.begin()));
-    surface.logical_destination_layout = destination_layout;
+    auto& surface = driver_data->surfaces.at(surface_id);
+    const auto pixelformat = device.capture_format.fmt.pix_mp.pixelformat;
+    if (!surface.memory.fits(pixelformat, destination_layout, destination_sizes)) {
+        if (surface.exported || surface.derived_images > 0) {
+            throw std::runtime_error("Surface memory does not fit the decoder and the client holds it");
+        }
+        surface.memory = SurfaceMemory(allocator, codec, picture_width, picture_height);
+        if (!surface.memory.fits(pixelformat, destination_layout, destination_sizes)) {
+            throw std::runtime_error("Allocated surface memory does not fit the decoder");
+        }
+    }
+
+    *free = surface_id;
 }
 
 void Context::unbind_surface(VASurfaceID surface_id)
@@ -211,10 +198,20 @@ void Context::unbind_surface(VASurfaceID surface_id)
     std::ranges::replace(capture_bindings, surface_id, VA_INVALID_SURFACE);
 }
 
+void Context::queue_destination(VASurfaceID surface_id) const
+{
+    const auto slot = std::ranges::find(capture_bindings, surface_id) - capture_bindings.begin();
+    device.queue_dmabuf(slot, driver_data->surfaces.at(surface_id).memory.buffer);
+}
+
+bool Context::dequeue_destination() const
+{
+    return device.dequeue(device.capture_buf_type, V4L2_MEMORY_DMABUF);
+}
+
 VAStatus createContext(VADriverContextP va_context, VAConfigID config_id, int picture_width, int picture_height,
     int flags, VASurfaceID* surface_ids, int surfaces_count, VAContextID* context_id)
 {
-    // FIXME: Should create own V4L2M2MDevice to localize settings?
     auto driver_data = static_cast<DriverData*>(va_context->pDriverData);
 
     if (!driver_data->configs.contains(config_id)) {

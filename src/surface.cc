@@ -29,8 +29,10 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <stdexcept>
 
 extern "C" {
@@ -51,11 +53,23 @@ extern "C" {
 #include "utils.h"
 #include "v4l2.h"
 
+SurfaceMemory::SurfaceMemory(V4L2M2MDevice& device, fourcc codec, unsigned width, unsigned height)
+    : layout(negotiate_decode_format(device, codec, width, height))
+    , pixelformat(device.capture_format.fmt.pix_mp.pixelformat)
+    , buffer(device.allocate_dmabuf())
+{
+}
+
+bool SurfaceMemory::fits(fourcc format, const BufferLayout& format_layout, std::span<const unsigned> plane_sizes) const
+{
+    return pixelformat == format && layout == format_layout && buffer.lengths.size() == plane_sizes.size()
+        && std::ranges::equal(buffer.lengths, plane_sizes, std::ranges::greater_equal { });
+}
+
 VAStatus createSurfaces2(VADriverContextP context, unsigned int format, unsigned int width, unsigned int height,
     VASurfaceID* surfaces_ids, unsigned int surfaces_count, VASurfaceAttrib* attributes, unsigned int attributes_count)
 {
     // TODO inspect attributes
-    // TODO ensure dimensions match previous surfaces
 
     auto driver_data = static_cast<DriverData*>(context->pDriverData);
 
@@ -65,13 +79,37 @@ VAStatus createSurfaces2(VADriverContextP context, unsigned int format, unsigned
         return VA_STATUS_ERROR_ALLOCATION_FAILED;
     }
 
+    // Surfaces don't name a codec, the memory layout depends on it. Clients create the decoding config first, so
+    // allocate for its decoder. Context::bind_surface replaces memory that does not fit.
+    auto profile = driver_data->latest_profile;
+    if (!profile) {
+        const auto supported = Context::supported_profiles(driver_data->devices);
+        if (supported.empty()) {
+            error_log(context, "No device decodes a supported profile.\n");
+            return VA_STATUS_ERROR_ALLOCATION_FAILED;
+        }
+        profile = *supported.begin();
+    }
+    auto [device, codec] = *Context::decoder(driver_data->devices, *profile);
+
     std::lock_guard<std::mutex> guard(driver_data->mutex);
     for (unsigned i = 0; i < surfaces_count; i++) {
-        surfaces_ids[i] = smallest_free_key(driver_data->surfaces);
-        auto [config, inserted] = driver_data->surfaces.emplace(std::make_pair(surfaces_ids[i],
-            Surface {
-                .status = VASurfaceReady, .width = width, .height = height, .format = format, .request_fd = -1 }));
-        if (!inserted) {
+        try {
+            surfaces_ids[i] = smallest_free_key(driver_data->surfaces);
+            driver_data->surfaces.emplace(std::make_pair(surfaces_ids[i],
+                Surface {
+                    .status = VASurfaceReady,
+                    .width = width,
+                    .height = height,
+                    .memory = SurfaceMemory(device, codec, width, height),
+                    .format = format,
+                    .request_fd = -1,
+                }));
+        } catch (std::exception& e) {
+            error_log(context, "Failed to allocate surface memory: %s\n", e.what());
+            for (unsigned j = 0; j < i; j++) {
+                driver_data->surfaces.erase(surfaces_ids[j]);
+            }
             return VA_STATUS_ERROR_ALLOCATION_FAILED;
         }
     }
@@ -227,51 +265,43 @@ VAStatus exportSurfaceHandle(
     if (!driver_data->surfaces.contains(surface_id)) {
         return VA_STATUS_ERROR_INVALID_SURFACE;
     }
-    const auto& surface = driver_data->surfaces.at(surface_id);
+    auto& surface = driver_data->surfaces.at(surface_id);
+    const auto& memory = surface.memory;
 
-    // Clients may export surfaces before decoding into them. Binding needs a context to own the buffer.
-    if (!surface.destination_buffer && driver_data->contexts.size() == 1) {
-        try {
-            driver_data->contexts.begin()->second->bind_surface(surface_id);
-        } catch (std::runtime_error& e) {
-            error_log(context, "Failed to bind surface: %s\n", e.what());
-            return VA_STATUS_ERROR_ALLOCATION_FAILED;
-        }
-    }
-    if (!surface.destination_buffer) {
-        return VA_STATUS_ERROR_INVALID_SURFACE;
-    }
-
+    // The duplicates share the surface's read-write access mode.
     std::vector<int> export_fds;
-    try {
-        export_fds = surface.destination_buffer->get().export_(O_RDONLY);
-    } catch (std::runtime_error& e) {
-        error_log(context, "Failed to export buffer: %s\n", e.what());
-        return VA_STATUS_ERROR_OPERATION_FAILED;
+    for (auto fd : memory.buffer.fds) {
+        const int duplicate = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+        if (duplicate < 0) {
+            error_log(context, "Failed to duplicate dma-buf: %s\n", strerror(errno));
+            std::ranges::for_each(export_fds, close);
+            return VA_STATUS_ERROR_OPERATION_FAILED;
+        }
+        export_fds.push_back(duplicate);
     }
+    surface.exported = true;
 
     surface_descriptor->fourcc = VA_FOURCC_NV12;
     surface_descriptor->width = surface.width;
     surface_descriptor->height = surface.height;
     surface_descriptor->num_objects = export_fds.size();
 
-    auto format_spec = lookup_format(surface.destination_buffer->get().owner().capture_format.fmt.pix_mp.pixelformat);
-    const auto& mapping = surface.destination_buffer->get().mapping();
+    const auto& drm = lookup_format(memory.pixelformat).drm;
     for (unsigned i = 0; i < export_fds.size(); i += 1) {
-        surface_descriptor->objects[i].drm_format_modifier = format_spec.drm.modifier;
+        surface_descriptor->objects[i].drm_format_modifier = drm.modifier;
         surface_descriptor->objects[i].fd = export_fds[i];
-        surface_descriptor->objects[i].size = mapping[i].size();
+        surface_descriptor->objects[i].size = memory.buffer.lengths[i];
     }
 
     surface_descriptor->num_layers = 1;
 
-    surface_descriptor->layers[0].drm_format = format_spec.drm.format;
-    surface_descriptor->layers[0].num_planes = surface.logical_destination_layout.size();
+    surface_descriptor->layers[0].drm_format = drm.format;
+    surface_descriptor->layers[0].num_planes = memory.layout.size();
 
     for (unsigned i = 0; i < surface_descriptor->layers[0].num_planes; i++) {
-        surface_descriptor->layers[0].object_index[i] = surface.logical_destination_layout[i].physical_plane_index;
-        surface_descriptor->layers[0].pitch[i] = surface.logical_destination_layout[i].pitch;
-        surface_descriptor->layers[0].offset[i] = surface.logical_destination_layout[i].offset;
+        surface_descriptor->layers[0].object_index[i] = memory.layout[i].physical_plane_index;
+        surface_descriptor->layers[0].pitch[i] = memory.layout[i].pitch;
+        surface_descriptor->layers[0].offset[i] = memory.layout[i].offset;
     }
 
     return VA_STATUS_SUCCESS;

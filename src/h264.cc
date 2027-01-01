@@ -308,7 +308,7 @@ void h264_va_slice_to_predicted_weights(
 
 H264Context::H264Context(DriverData* driver_data, V4L2M2MDevice& device, VAProfile profile, int picture_width,
     int picture_height, std::span<VASurfaceID> surface_ids)
-    : Context(driver_data, device, V4L2_PIX_FMT_H264_SLICE, picture_width, picture_height, surface_ids)
+    : Context(driver_data, device, bitstream_format, picture_width, picture_height, surface_ids)
     , profile(va_profile_to_profile_idc(profile))
     , mode(static_cast<v4l2_stateless_h264_decode_mode>(device.get_control(V4L2_CID_STATELESS_H264_DECODE_MODE)))
     , start_code(static_cast<v4l2_stateless_h264_start_code>(device.get_control(V4L2_CID_STATELESS_H264_START_CODE)))

@@ -43,6 +43,20 @@ extern "C" {
 
 struct DriverData;
 
+// Decoded frames live in memory allocated by the decoder device and exported as dma-bufs, so it exists before any
+// context and outlives contexts. Contexts queue it into their CAPTURE slots.
+struct SurfaceMemory {
+    // Allocates memory in the format the device writes when decoding the codec at this size.
+    SurfaceMemory(V4L2M2MDevice& device, fourcc codec, unsigned width, unsigned height);
+
+    // Whether a decoder with this CAPTURE format can write into the memory.
+    bool fits(fourcc format, const BufferLayout& format_layout, std::span<const unsigned> plane_sizes) const;
+
+    BufferLayout layout;
+    fourcc pixelformat; // V4L2 CAPTURE format
+    Dmabuf buffer;
+};
+
 struct Surface {
     VASurfaceStatus status;
     unsigned width;
@@ -51,8 +65,10 @@ struct Surface {
     std::optional<std::reference_wrapper<const V4L2M2MDevice::Buffer>> source_buffer;
     unsigned int source_size_used;
 
-    std::optional<std::reference_wrapper<const V4L2M2MDevice::Buffer>> destination_buffer;
-    BufferLayout logical_destination_layout;
+    SurfaceMemory memory;
+    // Memory the client holds as dma-bufs or through derived images can't be replaced.
+    bool exported;
+    unsigned derived_images;
     uint32_t format;
 
     timeval timestamp;

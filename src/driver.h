@@ -30,6 +30,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 extern "C" {
 #include <linux/videodev2.h>
@@ -60,7 +61,10 @@ struct DriverData {
     std::map<VASurfaceID, Surface> surfaces;
     std::map<VABufferID, Buffer> buffers;
     std::map<VAImageID, VAImage> images;
+    // Opened once, they answer capability queries and allocate surface memory. Contexts open their own files.
     std::vector<V4L2M2MDevice> devices;
+    // Profile of the most recently created config, surface memory is allocated for its decoder.
+    std::optional<VAProfile> latest_profile;
     std::mutex mutex;
 };
 

@@ -104,7 +104,7 @@ VAStatus beginPicture(VADriverContextP va_context, VAContextID context_id, VASur
 
     try {
         context.bind_surface(surface_id);
-    } catch (std::runtime_error& e) {
+    } catch (std::exception& e) {
         error_log(va_context, "Failed to bind surface: %s\n", e.what());
         return VA_STATUS_ERROR_ALLOCATION_FAILED;
     }
@@ -174,7 +174,7 @@ VAStatus endPicture(VADriverContextP va_context, VAContextID context_id)
     }
 
     try {
-        surface.destination_buffer->get().queue();
+        context.queue_destination(context.render_surface_id);
         surface.source_buffer->get().queue(surface.request_fd, &surface.timestamp, surface.source_size_used);
     } catch (std::system_error& e) {
         error_log(va_context, "Unable to queue buffer: %s\n", e.what());
@@ -195,7 +195,7 @@ VAStatus endPicture(VADriverContextP va_context, VAContextID context_id)
     bool decoded;
     try {
         decoded = surface.source_buffer->get().dequeue();
-        decoded = surface.destination_buffer->get().dequeue() && decoded;
+        decoded = context.dequeue_destination() && decoded;
     } catch (std::system_error& e) {
         error_log(va_context, "Failed to dequeue buffer: %s\n", e.what());
         return abort_picture(va_context, context, surface, VA_STATUS_ERROR_OPERATION_FAILED, true);

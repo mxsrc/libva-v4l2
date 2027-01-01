@@ -70,3 +70,31 @@ std::array<Format, 2>::const_iterator matching_format(const V4L2M2MDevice& devic
         return f.va.rt_format == rt_format && device.format_supported(device.capture_buf_type, f.v4l2.format);
     });
 }
+
+BufferLayout negotiate_decode_format(V4L2M2MDevice& device, fourcc codec, unsigned width, unsigned height)
+{
+    device.set_format(device.output_buf_type, codec, width, height);
+
+    // The capture formats offered depend on the output format.
+    const auto format = matching_format(device, VA_RT_FORMAT_YUV420);
+    if (format == formats.end()) {
+        throw std::invalid_argument("No supported capture format");
+    }
+    device.set_format(device.capture_buf_type, format->v4l2.format, width, height);
+
+    const auto& driver_format = device.capture_format.fmt.pix_mp;
+    if (format->v4l2.derive_layout) { // (logical) single plane
+        return format->v4l2.derive_layout(driver_format.width, driver_format.height);
+    }
+
+    BufferLayout layout;
+    for (unsigned i = 0; i < driver_format.num_planes; i += 1) {
+        layout.push_back({
+            i,
+            driver_format.plane_fmt[i].sizeimage,
+            driver_format.plane_fmt[i].bytesperline,
+            (i > 0) ? (layout[i - 1].offset + layout[i - 1].size) : 0,
+        });
+    }
+    return layout;
+}

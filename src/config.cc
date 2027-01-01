@@ -79,6 +79,7 @@ VAStatus createConfig(VADriverContextP context, VAProfile profile, VAEntrypoint 
         config->second.attributes[index].type = attributes[index].type;
         config->second.attributes[index].value = attributes[index].value;
     }
+    driver_data->latest_profile = profile;
 
     return VA_STATUS_SUCCESS;
 }

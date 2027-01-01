@@ -52,6 +52,7 @@ struct h264_dpb {
 
 class H264Context : public Context {
 public:
+    static constexpr fourcc bitstream_format = V4L2_PIX_FMT_H264_SLICE;
     static std::set<VAProfile> supported_profiles(const V4L2M2MDevice& device);
 
     H264Context(DriverData* driver_data, V4L2M2MDevice& device, VAProfile profile, int picture_width,
