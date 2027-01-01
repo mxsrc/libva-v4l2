@@ -23,6 +23,7 @@
 
 project('libva-v4l2', 'cpp', 'c',
 	version: run_command(['git', 'rev-parse', '--short', 'HEAD'], check: true).stdout().strip(),
+	license: ['MIT', 'LGPL-2.0-or-later', 'BSD-3-Clause'],
 	meson_version: '>= 0.56.0')
 
 cc = meson.get_compiler('cpp')

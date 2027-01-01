@@ -1,3 +1,8 @@
 This project is released under the following licenses:
-* GNU Lesser General Public License Version 2.1: See COPYING.LGPL
-* MIT License: See COPYING.MIT.
+* MIT License: See COPYING.MIT. Applies to all files unless stated otherwise.
+* GNU Lesser General Public License Version 2.0 or later: See COPYING.LGPL (version 2.1). Applies to the GStreamer
+  sources vendored in src/gst/codecs.
+* BSD 3-Clause License: Applies to the section of src/gst/codecs/gstvp9statefulparser.c derived from libvpx
+  (Copyright (c) 2010 The WebM project authors). The license text is included in that file.
+
+Builds with VP9 support statically link src/gst/codecs into v4l2_drv_video.so.
